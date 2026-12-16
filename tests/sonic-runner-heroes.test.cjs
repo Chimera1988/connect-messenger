@@ -39,7 +39,28 @@ if (require.main === module) test('PWA settings → choose any hero → play →
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.route('http://runner.test/', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: runnerFixture() }));
-    await page.addInitScript(() => localStorage.setItem('connect-sonic-runner-best-v1', '7110'));
+    await page.addInitScript(() => {
+      localStorage.setItem('connect-sonic-runner-best-v1', '7110');
+      window.runnerFrames = [];
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      const cache = new WeakMap();
+      CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+        if (this.canvas.matches('.connect-runner-frame canvas') && source instanceof HTMLCanvasElement &&
+            source.width === 72 && source.height === 72 && args[0] === 57) {
+          let pose = cache.get(source);
+          if (!pose) {
+            const ctx = source.getContext('2d');
+            const face = ctx.getImageData(0, 0, 72, 30).data;
+            const legs = ctx.getImageData(0, 49, 72, 23).data;
+            pose = { face: face.join(','), legs: legs.join(',') };
+            cache.set(source, pose);
+          }
+          window.runnerFrames.push({ ...pose, y: args[1] });
+          if (window.runnerFrames.length > 120) window.runnerFrames.shift();
+        }
+        return draw.call(this, source, ...args);
+      };
+    });
     await page.goto('http://runner.test/');
     await page.getByRole('button', { name: /Если скучно/ }).tap();
     const picker = page.getByRole('heading', { name: 'Выбери героя' });
@@ -101,9 +122,22 @@ if (require.main === module) test('PWA settings → choose any hero → play →
         ));
         return matches.length >= 12;
       }, cards[index].palette, { timeout: 3500 });
+      const still = await page.evaluate(() => window.runnerFrames.at(-1));
       await page.getByRole('button', { name: /Начать/ }).tap();
       await page.getByRole('button', { name: /Прыжок/ }).waitFor();
+      await page.evaluate(() => { window.runnerFrames = []; });
+      await page.waitForFunction(() => window.runnerFrames.length >= 35, undefined, { timeout: 3500 });
+      const cycle = await page.evaluate(() => ({
+        legs: [...new Set(window.runnerFrames.map(frame => frame.legs))],
+        faces: [...new Set(window.runnerFrames.map(frame => frame.face))],
+      }));
+      assert.ok(cycle.legs.length >= 4, name + ' changes the leg pixels, not just the sprite position');
+      assert.deepEqual(cycle.faces, [still.face], name + ' preserves the face from the supplied image');
+      await page.evaluate(() => { window.runnerFrames = []; });
       await canvas.tap();
+      await page.waitForFunction(stillY => window.runnerFrames.some(frame => frame.y < stillY - 14), still.y, { timeout: 3500 });
+      const airborne = await page.evaluate(stillY => window.runnerFrames.find(frame => frame.y < stillY - 14).legs, still.y);
+      assert.ok(!cycle.legs.includes(airborne), name + ' uses a separate tucked pose during the jump');
       await page.getByRole('button', { name: 'Сменить героя' }).tap();
       await picker.waitFor();
     }

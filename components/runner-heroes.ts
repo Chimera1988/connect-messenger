@@ -193,19 +193,120 @@ function makeSprite(hero: HeroId) {
   return sprite;
 }
 
+type Pixel = readonly [number, number];
+type Shoe = readonly [number, number, number, number];
+type Rig = { hip: Pixel; cut: readonly Pixel[]; shoe: Shoe; leg: string; shade: string; shoeAngle?: number };
+
+const RIGS: Record<HeroId, Rig> = {
+  sonic: { hip: [40, 50], cut: [[0, 52], [72, 52], [72, 72], [0, 72]], shoe: [40, 55, 20, 15], leg: '#0751c8', shade: '#0a3084' },
+  tails: { hip: [43, 48], cut: [[38, 51], [72, 51], [72, 72], [23, 72], [23, 63], [31, 57], [38, 57]], shoe: [44, 51, 22, 15], leg: '#f39911', shade: '#be5b0d' },
+  knuckles: { hip: [36, 48], cut: [[0, 53], [72, 53], [72, 72], [0, 72]], shoe: [36, 52, 23, 17], leg: '#f21d37', shade: '#a60822' },
+  shadow: { hip: [35, 44], cut: [[0, 46], [72, 46], [72, 72], [0, 72]], shoe: [35, 53, 24, 17], leg: '#343047', shade: '#1d182d' },
+  amy: { hip: [36, 43], cut: [[0, 46], [33, 46], [48, 44], [72, 44], [72, 72], [0, 72]], shoe: [12, 49, 16, 21], leg: '#ed5ca0', shade: '#ad386f', shoeAngle: -67 },
+};
+
+// One foot supports and pushes off while the other recovers in the air.
+// [ankle offset x, sole y, knee offset x, knee y, shoe tilt in degrees]
+const STEPS = [
+  [14, 69, 13, 55, 0],
+  [5, 69, 8, 56, 0],
+  [-6, 69, 1, 58, 0],
+  [-16, 64, -9, 56, -20],
+  [-15, 58, -2, 55, -29],
+  [-5, 57, 8, 53, -11],
+  [8, 60, 16, 51, 8],
+  [15, 64, 16, 54, 15],
+] as const;
+const TUCK = [[-8, 58, 4, 50, -29], [9, 56, 13, 48, 13]] as const;
+export const RUNNER_STRIDE_FRAMES = STEPS.length;
+
+function canvasGrid() {
+  const sprite = document.createElement('canvas');
+  sprite.width = GRID; sprite.height = GRID;
+  return sprite;
+}
+
+function trace(ctx: CanvasRenderingContext2D, points: readonly Pixel[]) {
+  ctx.beginPath();
+  points.forEach(([x, y], i) => { if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+}
+
+function makeGait(hero: HeroId, still: HTMLCanvasElement) {
+  const rig = RIGS[hero];
+  const body = canvasGrid();
+  const bodyCtx = body.getContext('2d');
+  if (!bodyCtx) return { steps: [still], jump: still };
+  bodyCtx.drawImage(still, 0, 0);
+  bodyCtx.globalCompositeOperation = 'destination-out';
+  trace(bodyCtx, rig.cut);
+  bodyCtx.fill();
+
+  const [sx, sy, sw, sh] = rig.shoe;
+  const shoe = document.createElement('canvas');
+  shoe.width = sw; shoe.height = sh;
+  const shoeCtx = shoe.getContext('2d');
+  if (!shoeCtx) return { steps: [still], jump: still };
+  shoeCtx.drawImage(still, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  type Step = readonly [number, number, number, number, number];
+  function pose(back: Step, front: Step) {
+    const frame = canvasGrid();
+    const ctx = frame.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return still;
+    ctx.imageSmoothingEnabled = false;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    const [hx, hy] = rig.hip;
+    function limb(step: Step, far: boolean) {
+      if (!ctx) return;
+      const [dx, sole, kx, ky, tilt] = step;
+      const lateral = far ? -3 : 2;
+      const x = hx + dx + lateral;
+      const y = sole - 7;
+      trace(ctx, [[hx + lateral, hy], [hx + kx + lateral, Math.max(hy + 3, ky)], [x, y]]);
+      ctx.strokeStyle = '#140e21'; ctx.lineWidth = far ? 8 : 9; ctx.stroke();
+      ctx.strokeStyle = far ? rig.shade : rig.leg; ctx.lineWidth = far ? 4 : 5; ctx.stroke();
+      ctx.save();
+      ctx.translate(x + 2, sole - 6);
+      ctx.rotate((tilt + (rig.shoeAngle ?? 0)) * Math.PI / 180);
+      if (rig.shoeAngle) ctx.drawImage(shoe, -6, -9, 12, 18);
+      else ctx.drawImage(shoe, -9, -6, 19, 12);
+      ctx.restore();
+    }
+    limb(back, true);
+    limb(front, false);
+    ctx.drawImage(body, 0, 0);
+    // Keep the new limb contours as hard pixels like the supplied portraits.
+    const pixels = ctx.getImageData(0, 0, GRID, GRID);
+    for (let i = 3; i < pixels.data.length; i += 4) pixels.data[i] = pixels.data[i] >= 128 ? 255 : 0;
+    ctx.putImageData(pixels, 0, 0);
+    return frame;
+  }
+  return {
+    steps: STEPS.map((step, i) => pose(STEPS[(i + STEPS.length / 2) % STEPS.length], step)),
+    jump: pose(TUCK[0], TUCK[1]),
+  };
+}
+
+const gaitCache = new Map<HeroId, ReturnType<typeof makeGait>>();
+
 export function drawRunnerHero(
   ctx: CanvasRenderingContext2D,
   hero: HeroId,
   x: number,
   y: number,
   size: number,
-  stride = 0,
+  pose: number | 'jump' = 0,
 ) {
   let sprite = cache.get(hero);
   if (!sprite) { sprite = makeSprite(hero); cache.set(hero, sprite); }
+  if (pose !== 0) {
+    let gait = gaitCache.get(hero);
+    if (!gait) { gait = makeGait(hero, sprite); gaitCache.set(hero, gait); }
+    sprite = pose === 'jump' ? gait.jump : (gait.steps[pose - 1] ?? sprite);
+  }
   ctx.save();
   ctx.imageSmoothingEnabled = false;
-  // Keep the exact pose. A tiny bob reads as movement during the run.
-  ctx.drawImage(sprite, Math.round(x), Math.round(y) - (stride === 1 ? 2 : 0), size, size);
+  ctx.drawImage(sprite, Math.round(x), Math.round(y), size, size);
   ctx.restore();
 }
