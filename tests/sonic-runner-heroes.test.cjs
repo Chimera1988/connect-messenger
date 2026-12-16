@@ -20,6 +20,7 @@ function runnerFixture() {
     if (fs.existsSync(file)) sources[id] = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
       compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
     }).outputText;
+    if (id === 'runner') sources[id] += '\nmodule.exports.renderScene = drawScene; module.exports.createGame = newGame;';
   }
   return `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <style>body{margin:0}.connect-app{--bg:#0d141e;--text:#fff;--muted:#aab8ca;--accent:#007cec;--wave-secondary:#246ea8}.main-view{height:100dvh;position:relative}*,*::before,*::after{box-sizing:border-box}</style>
@@ -28,6 +29,12 @@ function runnerFixture() {
     const modules = {${Object.entries(sources).map(([id, source]) => JSON.stringify(id) + ':(require,module,exports)=>{\n' + source + '\n}').join(',')}};
     const cache = {};
     function load(id) { if (!cache[id]) { const module = cache[id] = {exports:{}}; modules[id](load,module,module.exports); } return cache[id].exports; }
+    window.renderRunnerScene = (canvas, score) => {
+      const {renderScene, createGame} = load('runner');
+      const game = {...createGame(), score};
+      game.rings = [{x: 177, y: 306, taken: false, id: 1}];
+      renderScene(canvas.getContext('2d'), canvas.width, canvas.height, game, 'running', 'sonic');
+    };
     load('react-dom/client').createRoot(document.getElementById('mount')).render(load('react').createElement(load('runner').default));
   </script></html>`;
 }
@@ -80,5 +87,38 @@ if (require.main === module) test('PWA settings → choose any hero → play →
     await page.getByRole('button', { name: 'Закрыть' }).tap();
     assert.equal(await picker.count(), 0);
     assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+if (require.main === module) test('Runner lighting blends continuously from day to night and back by score', async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CONNECT_CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 640 } });
+    await page.setContent(runnerFixture());
+    const frames = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 320; canvas.height = 420;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const rgb = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data.slice(0, 3));
+      return Array.from({length: 42}, (_, i) => i * 250).map(score => {
+        window.renderRunnerScene(canvas, score);
+        return { sky: rgb(3, 10), grass: rgb(3, 358), ring: rgb(176, 296) };
+      });
+    });
+    const [day, night, nextDay] = [frames[0], frames[20], frames[40]];
+    const light = rgb => rgb[0] + rgb[1] + rgb[2];
+    assert.ok(light(day.sky) - light(night.sky) > 250, 'the sky is visibly dark by 5000 points');
+    assert.ok(light(day.grass) - light(night.grass) > 100, 'the scenery darkens, not just the sky');
+    assert.deepEqual(nextDay, day, 'the scene returns to its starting daylight at 10000');
+    assert.deepEqual(frames[41], frames[1], 'day and night repeat on a longer run');
+    for (const [offset, frame] of frames.slice(1).entries()) {
+      for (const layer of ['sky', 'grass']) {
+        assert.ok(frame[layer].every((v, j) => Math.abs(v - frames[offset][layer][j]) < 26),
+          'lighting should not snap between neighboring scores');
+      }
+    }
+    assert.ok(new Set(frames.slice(0, 21).map(frame => frame.sky.join(','))).size >= 15, 'many dusk shades appear during the fade');
+    assert.deepEqual(night.ring, day.ring, 'the gold ring is not dimmed with the background');
+    assert.ok(day.ring[0] >= 240 && day.ring[1] >= 200, 'the sampled pixel belongs to the gold ring');
   } finally { await browser.close(); }
 });

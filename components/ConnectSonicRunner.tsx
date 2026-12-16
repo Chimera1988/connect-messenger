@@ -179,41 +179,116 @@ function ringSprite(ctx: CanvasRenderingContext2D, x: number, y: number, time: n
   ctx.restore();
 }
 
+const NIGHT_SCORE = 5000;
+const DUSK = .53;
+
+const DAYLIGHT = {
+  zenith: 0x73d4fa, sky: 0xa5f0fc, horizon: 0xd6f9d3, haze: 0xffffff,
+  cloud: 0xf4ffff, cloudTop: 0xffffff, hill: 0x8ccd89, nearHill: 0x74b675,
+  grass: 0x28b54d, grassEdge: 0x83e75f, soil: 0x87552a,
+  tileLight: 0xba7637, tileDark: 0x9e622d, tileRim: 0xd18a49,
+};
+type ScenePalette = typeof DAYLIGHT;
+
+const TWILIGHT: ScenePalette = {
+  zenith: 0x776ca9, sky: 0xe59aaf, horizon: 0xffc48b, haze: 0xffd5bd,
+  cloud: 0xffcaae, cloudTop: 0xffe6cd, hill: 0x88936d, nearHill: 0x708052,
+  grass: 0x4d9656, grassEdge: 0xb5c56b, soil: 0x805034,
+  tileLight: 0xb47749, tileDark: 0x945d3d, tileRim: 0xd2905d,
+};
+const MOONLIGHT: ScenePalette = {
+  zenith: 0x111a38, sky: 0x263e65, horizon: 0x4d6787, haze: 0x859cc8,
+  cloud: 0x3c5177, cloudTop: 0x5c709a, hill: 0x294962, nearHill: 0x254557,
+  grass: 0x1b5948, grassEdge: 0x56a286, soil: 0x483d4b,
+  tileLight: 0x68505e, tileDark: 0x534450, tileRim: 0x8a6c76,
+};
+
+function runnerLighting(score: number) {
+  // 0 → 5000 → 10000 points is day → night → day, then repeat.
+  // Cosine easing gives sunrise and midnight gentle turning points.
+  const dayPhase = (Math.max(0, score) % (2 * NIGHT_SCORE)) / NIGHT_SCORE;
+  const darkness = (1 - Math.cos(Math.PI * dayPhase)) / 2;
+  const from = darkness < DUSK ? DAYLIGHT : TWILIGHT;
+  const to = darkness < DUSK ? TWILIGHT : MOONLIGHT;
+  const mix = darkness < DUSK ? darkness / DUSK : (darkness - DUSK) / (1 - DUSK);
+  const color = (key: keyof ScenePalette, alpha = '') => {
+    const a = from[key], b = to[key];
+    const channel = (shift: number) => {
+      const first = (a >> shift) & 255, last = (b >> shift) & 255;
+      return Math.round(first + (last - first) * mix);
+    };
+    return '#' + ((channel(16) << 16) | (channel(8) << 8) | channel(0)).toString(16).padStart(6, '0') + alpha;
+  };
+  return { color, nightGlow: Math.max(0, (darkness - DUSK) / (1 - DUSK)) };
+}
+
+// Normalized positions stay stable during a run and don't consume obstacle RNG.
+const RUNNER_STARS = [
+  [.08, .27, 1], [.14, .59, 2], [.22, .36, 1], [.29, .14, 2], [.35, .76, 1],
+  [.43, .48, 1], [.49, .24, 2], [.57, .67, 1], [.61, .14, 1], [.66, .39, 2],
+  [.73, .62, 1], [.83, .78, 1], [.88, .2, 1], [.92, .48, 2], [.97, .35, 1],
+] as const;
+
+function drawRunnerNight(ctx: CanvasRenderingContext2D, w: number, ground: number, glow: number) {
+  if (glow <= 0) return;
+  const band = Math.max(48, Math.min(110, (ground - 70) * .62));
+  ctx.save();
+  ctx.globalAlpha = glow * .85;
+  ctx.fillStyle = '#eaf2ff';
+  for (const [x, y, size] of RUNNER_STARS) ctx.fillRect(Math.round(w * x), Math.round(band * y), size, size);
+
+  const mx = Math.round(w * .77), my = Math.max(26, Math.round(band * .34));
+  ctx.globalAlpha = glow;
+  ctx.fillStyle = '#fff2ce';
+  ctx.beginPath();
+  ctx.moveTo(mx + 3, my - 12);
+  ctx.bezierCurveTo(mx - 8, my - 8, mx - 8, my + 5, mx + 7, my + 8);
+  ctx.bezierCurveTo(mx - 4, my + 17, mx - 18, my + 3, mx - 11, my - 7);
+  ctx.quadraticCurveTo(mx - 6, my - 14, mx + 3, my - 12);
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, game: Game, mode: Mode, hero: HeroId) {
   const ground = h - 59;
   const dt = game.elapsed;
+  const { color, nightGlow } = runnerLighting(game.score);
   // Retro Green-Hill-like world, original canvas geometry and pixel sprites.
   const sky = ctx.createLinearGradient(0, 0, 0, h);
-  sky.addColorStop(0, '#73d4fa'); sky.addColorStop(.67, '#a5f0fc'); sky.addColorStop(1, '#d6f9d3');
+  sky.addColorStop(0, color('zenith')); sky.addColorStop(.67, color('sky')); sky.addColorStop(1, color('horizon'));
   ctx.fillStyle = sky; ctx.fillRect(0, 0, w, h);
+  drawRunnerNight(ctx, w, ground, nightGlow);
   // Horizontal atmosphere stripes.
-  ctx.fillStyle = '#ffffff22';
+  ctx.fillStyle = color('haze', '22');
   for (let y = 24; y < ground - 50; y += 44) ctx.fillRect(0, y, w, 2);
+  const cloudBase = color('cloud', 'cf'), cloudMiddle = color('cloud', 'e8'), cloudTop = color('cloudTop', 'd6');
   const cloudStep = 175;
   const cloudOffset = (dt * 13) % cloudStep;
   for (let x = -cloudStep - cloudOffset; x < w + cloudStep; x += cloudStep) {
-    rounded(ctx, x + 35, 52, 92, 13, 7, '#f4ffffcf');
-    rounded(ctx, x + 49, 37, 61, 21, 11, '#f4ffffe8');
-    rounded(ctx, x + 67, 28, 29, 19, 10, '#ffffffd6');
+    rounded(ctx, x + 35, 52, 92, 13, 7, cloudBase);
+    rounded(ctx, x + 49, 37, 61, 21, 11, cloudMiddle);
+    rounded(ctx, x + 67, 28, 29, 19, 10, cloudTop);
   }
+  const hill = color('hill'), nearHill = color('nearHill');
   const farOffset = dt * 19 % 190;
   for (let x = -190 - farOffset; x < w + 200; x += 190) {
-    ctx.fillStyle = '#8ccd89';
+    ctx.fillStyle = hill;
     ctx.beginPath(); ctx.ellipse(x + 88, ground + 13, 95, 97, 0, Math.PI, 0); ctx.fill();
-    ctx.fillStyle = '#74b675';
+    ctx.fillStyle = nearHill;
     ctx.beginPath(); ctx.ellipse(x + 157, ground + 22, 78, 65, 0, Math.PI, 0); ctx.fill();
   }
   // Bright grass top / iconic checkerboard earth.
-  ctx.fillStyle = '#28b54d'; ctx.fillRect(0, ground - 6, w, 10);
-  ctx.fillStyle = '#83e75f'; ctx.fillRect(0, ground - 8, w, 3);
-  ctx.fillStyle = '#87552a'; ctx.fillRect(0, ground + 4, w, h - ground);
+  ctx.fillStyle = color('grass'); ctx.fillRect(0, ground - 6, w, 10);
+  ctx.fillStyle = color('grassEdge'); ctx.fillRect(0, ground - 8, w, 3);
+  ctx.fillStyle = color('soil'); ctx.fillRect(0, ground + 4, w, h - ground);
+  const tileLight = color('tileLight'), tileDark = color('tileDark'), tileRim = color('tileRim', '2e');
   const tile = 20, offset = (dt * game.speed * .75) % (tile * 2);
   for (let x = -tile * 2 - offset; x < w + tile * 2; x += tile) {
     for (let y = ground + 6; y < h; y += tile) {
       const parity = (Math.round((x + offset) / tile) + Math.round((y - ground - 6) / tile)) & 1;
-      ctx.fillStyle = parity ? '#ba7637' : '#9e622d';
+      ctx.fillStyle = parity ? tileLight : tileDark;
       ctx.fillRect(Math.floor(x), y, tile, tile);
-      ctx.fillStyle = '#d18a492e'; ctx.fillRect(Math.floor(x), y, tile, 3);
+      ctx.fillStyle = tileRim; ctx.fillRect(Math.floor(x), y, tile, 3);
     }
   }
   for (const ring of game.rings) if (!ring.taken) ringSprite(ctx, ring.x, ring.y, game.elapsed);
