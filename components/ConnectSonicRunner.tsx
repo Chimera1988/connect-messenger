@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { drawGuestHero, HEROES, type HeroId } from './runner-heroes';
+import { drawRunnerHero, HEROES, type HeroId } from './runner-heroes';
 
 /**
  * A self-contained retro Sonic-themed jump runner for Connect.
@@ -50,57 +50,15 @@ function pixel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h
   ctx.fillRect(Math.round(x * scale), Math.round(y * scale), Math.ceil(w * scale), Math.ceil(h * scale));
 }
 
-function sonic(ctx: CanvasRenderingContext2D, x: number, ground: number, jumpOffset: number, tick: number) {
-  const s = 2.05;
-  const foot = ground + jumpOffset;
-  const blue = '#1468ea', deep = '#0843a7', ice = '#52b3ff', skin = '#f0ad73';
-  ctx.save();
-  ctx.translate(Math.round(x), Math.round(foot - 57));
-  // Quills: instantly recognisable blue spikes on a hand-drawn pixel sprite.
-  pixel(ctx, 1, 9, 10, 4, deep, s);
-  pixel(ctx, 3, 6, 12, 4, blue, s);
-  pixel(ctx, 0, 13, 12, 3, blue, s);
-  pixel(ctx, 6, 3, 12, 4, blue, s);
-  pixel(ctx, 10, 1, 9, 4, deep, s);
-  pixel(ctx, 15, 4, 7, 5, blue, s);
-  pixel(ctx, 18, 8, 5, 8, blue, s);
-  pixel(ctx, 4, 11, 18, 9, blue, s);
-  pixel(ctx, 9, 16, 13, 6, skin, s);
-  pixel(ctx, 14, 7, 5, 9, '#f9f5e8', s);
-  pixel(ctx, 17, 9, 2, 6, '#19885b', s);
-  pixel(ctx, 18, 11, 1.5, 4, '#102a3e', s);
-  pixel(ctx, 19, 17, 3, 2, '#181822', s); // nose
-  pixel(ctx, 8, 21, 12, 3, blue, s);
-  pixel(ctx, 4, 22, 6, 5, '#f9f5e8', s); // glove
-  pixel(ctx, 16, 22, 5, 5, '#f9f5e8', s);
-  const run = Math.floor(tick * 12) % 2;
-  const leg = jumpOffset < -6 ? 0 : run * 2;
-  pixel(ctx, 7 + leg, 24, 6, 4, blue, s);
-  pixel(ctx, 15 - leg, 24, 5, 4, blue, s);
-  pixel(ctx, 4 + leg, 27, 11, 2, '#e22e3c', s);
-  pixel(ctx, 12 - leg, 28, 11, 2, '#e22e3c', s);
-  pixel(ctx, 4 + leg, 28, 11, 1, '#f9f9ff', s);
-  pixel(ctx, 12 - leg, 29, 11, 1, '#f9f9ff', s);
-  pixel(ctx, 5 + leg, 26, 6, 1, '#f9f9ff', s);
-  pixel(ctx, 13 - leg, 27, 6, 1, '#f9f9ff', s);
-  pixel(ctx, 9, 4, 7, 2, ice, s);
-  ctx.restore();
-}
-
-function drawHero(ctx: CanvasRenderingContext2D, hero: HeroId, x: number, ground: number, offset: number, tick: number) {
-  if (hero === 'sonic') sonic(ctx, x, ground, offset, tick);
-  else drawGuestHero(ctx, hero, x, ground, offset, tick);
-}
-
 function HeroPortrait({ hero }: { hero: HeroId }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const ctx = ref.current?.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, 64, 64);
-    drawHero(ctx, hero, 7, 60, 0, 0);
+    ctx.clearRect(0, 0, 80, 80);
+    drawRunnerHero(ctx, hero, 4, 4, 72);
   }, [hero]);
-  return <canvas ref={ref} width={64} height={64} aria-hidden="true" />;
+  return <canvas ref={ref} width={80} height={80} aria-hidden="true" />;
 }
 
 // Low Buzz Bombers must be jumped; high ones are safe to run underneath.
@@ -221,7 +179,8 @@ function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, game: Ga
   // Sprite shadow changes with jump height.
   const shadowOffset = Math.abs(game.jumpOffset);
   rounded(ctx, PLAYER_X + 13 - Math.min(shadowOffset * .12, 8), ground + 1, 30 + Math.min(shadowOffset * .2, 16), 3, 1, '#182c3155');
-  drawHero(ctx, hero, PLAYER_X, ground, game.jumpOffset, game.elapsed);
+  const stride = game.jumpOffset < -6 ? 2 : mode === 'running' ? Math.floor(dt * 12) % 2 : 0;
+  drawRunnerHero(ctx, hero, PLAYER_X, ground + game.jumpOffset - 56, 57, stride);
   if (mode !== 'running' && mode !== 'over') {
     ctx.fillStyle = '#09203811'; ctx.fillRect(0, 0, w, h);
   }
@@ -446,7 +405,7 @@ export default function ConnectSonicRunner() {
       .connect-runner-picker p { margin:0 0 14px; color:var(--muted); font-size:13px; line-height:1.45; }
       .connect-runner-heroes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
       .connect-runner-hero { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:94px; min-width:0; padding:6px 2px; border-radius:17px; border:1px solid rgba(180,211,240,.25); background:rgba(70,102,144,.18); color:var(--text); font:inherit; font-size:clamp(11px,3.5vw,14px); font-weight:700; cursor:pointer; }
-      .connect-runner-hero canvas { display:block; width:clamp(46px,16vw,64px); height:auto; image-rendering:pixelated; }
+      .connect-runner-hero canvas { display:block; width:clamp(56px,18vw,76px); max-width:100%; height:auto; }
       .connect-runner-hero[aria-pressed=true] { border-color:var(--hero-accent); background:color-mix(in srgb,var(--hero-accent) 24%,var(--bg)); box-shadow:inset 0 0 0 1px var(--hero-accent); }
       .connect-runner-screen button:focus-visible { outline:2px solid var(--text); outline-offset:2px; }
       .connect-runner-tip { margin:12px 5px 3px; color:var(--muted); text-align:center; font-size:12px; line-height:1.45; }

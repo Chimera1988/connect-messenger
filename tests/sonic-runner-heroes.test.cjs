@@ -45,7 +45,12 @@ if (require.main === module) test('PWA settings → choose any hero → play →
     const picker = page.getByRole('heading', { name: 'Выбери героя' });
     await picker.waitFor({ timeout: 3500 });
     assert.equal(await page.locator('.connect-runner-frame canvas').count(), 0);
-    const portraits = new Set(await page.locator('.connect-runner-hero canvas').evaluateAll(canvases => canvases.map(c => c.toDataURL())));
+    const cards = await page.locator('.connect-runner-hero canvas').evaluateAll(canvases => canvases.map(c => ({
+      sprite: c.toDataURL(), width: c.getBoundingClientRect().width, resolution: c.width,
+      fits: c.getBoundingClientRect().right <= c.parentElement.getBoundingClientRect().right,
+    })));
+    assert.ok(cards.every(card => card.width >= 56 && card.resolution >= 80 && card.fits), 'portraits are legible, high-resolution and stay inside their cards at 320px');
+    const portraits = new Set(cards.map(card => card.sprite));
     assert.equal(portraits.size, 5, 'each hero must have a distinct pixel sprite');
     const colors = {
       'Соник': [20, 104, 234], 'Тейлз': [251, 164, 55], 'Наклз': [235, 64, 84],
