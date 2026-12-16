@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { drawRunnerHero, HEROES, RUNNER_STRIDE_FRAMES, type HeroId } from './runner-heroes';
+import { drawRunnerHero, HEROES, type HeroId } from './runner-heroes';
 
 /**
  * A self-contained retro Sonic-themed jump runner for Connect.
- * No network calls, audio permissions, microphone access, or runtime asset fetches.
+ * No network calls, audio permissions, microphone access, external art or libraries.
  * We attach only the settings shortcut and the game screen; messaging stays untouched.
  */
 
@@ -179,9 +179,7 @@ function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, game: Ga
   // Sprite shadow changes with jump height.
   const shadowOffset = Math.abs(game.jumpOffset);
   rounded(ctx, PLAYER_X + 13 - Math.min(shadowOffset * .12, 8), ground + 1, 30 + Math.min(shadowOffset * .2, 16), 3, 1, '#182c3155');
-  const cadence = 16 + Math.min(Math.max(game.speed - 175, 0) / 32, 8);
-  const stride = game.jumpOffset < -6 ? 'jump'
-    : mode === 'running' ? 1 + Math.floor(dt * cadence) % RUNNER_STRIDE_FRAMES : 0;
+  const stride = game.jumpOffset < -6 ? 2 : mode === 'running' ? Math.floor(dt * 12) % 2 : 0;
   drawRunnerHero(ctx, hero, PLAYER_X, ground + game.jumpOffset - 56, 57, stride);
   if (mode !== 'running' && mode !== 'over') {
     ctx.fillStyle = '#09203811'; ctx.fillRect(0, 0, w, h);
