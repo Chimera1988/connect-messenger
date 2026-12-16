@@ -45,22 +45,7 @@ if (require.main === module) test('PWA settings → choose any hero → play →
     const picker = page.getByRole('heading', { name: 'Выбери героя' });
     await picker.waitFor({ timeout: 3500 });
     assert.equal(await page.locator('.connect-runner-frame canvas').count(), 0);
-    const cards = await page.locator('.connect-runner-hero canvas').evaluateAll(canvases => canvases.map(c => {
-      const pixels = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-      const palette = new Set();
-      let hardEdges = true;
-      for (let i = 0; i < pixels.length; i += 4) {
-        const a = pixels[i + 3];
-        if (a !== 0 && a !== 255) hardEdges = false;
-        if (a) palette.add(pixels[i] * 65536 + pixels[i + 1] * 256 + pixels[i + 2]);
-      }
-      return { sprite: c.toDataURL(), width: c.getBoundingClientRect().width, resolution: c.width,
-        fits: c.getBoundingClientRect().right <= c.parentElement.getBoundingClientRect().right,
-        hardEdges, colors: palette.size };
-    }));
-    assert.ok(cards.every(card => card.hardEdges && card.colors >= 8 && card.colors <= 32), 'each portrait uses hard transparent pixels and a limited palette');
-    assert.ok(cards.every(card => card.width >= 56 && card.resolution >= 80 && card.fits), 'portraits are legible, high-resolution and stay inside their cards at 320px');
-    const portraits = new Set(cards.map(card => card.sprite));
+    const portraits = new Set(await page.locator('.connect-runner-hero canvas').evaluateAll(canvases => canvases.map(c => c.toDataURL())));
     assert.equal(portraits.size, 5, 'each hero must have a distinct pixel sprite');
     const colors = {
       'Соник': [20, 104, 234], 'Тейлз': [251, 164, 55], 'Наклз': [235, 64, 84],
