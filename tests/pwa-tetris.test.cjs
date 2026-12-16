@@ -32,7 +32,10 @@ test('PWA can choose and play Tetris on a small touch screen, then return to Son
     await tetris.tap();
     const frame = page.frameLocator('iframe[title="Тетрис в шахте"]');
     await frame.getByRole('button', { name:'Играть', exact:true }).tap();
-    for (const name of ['Влево','Поворот','Вправо','Сброс']) await frame.getByRole('button', { name,exact:true }).tap();
+    const order = await frame.locator('.controls button').evaluateAll(buttons =>
+      buttons.slice().sort((a,b) => a.getBoundingClientRect().left-b.getBoundingClientRect().left).map(b=>b.getAttribute('aria-label')));
+    assert.deepEqual(order,['Влево','Вправо','Поворот','Сброс']);
+    for (const name of order) await frame.getByRole('button', { name,exact:true }).tap();
     const score = await frame.locator('#score').evaluate(el => Number(el.textContent));
     assert.ok(score > 0);
     const dims = await frame.getByRole('button', {name:'Сброс'}).evaluate(el => ({ bottom:el.getBoundingClientRect().bottom,h:innerHeight,w:el.offsetWidth }));
