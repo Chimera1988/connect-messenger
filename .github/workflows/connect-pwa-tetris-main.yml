@@ -1,4 +1,4 @@
-name: Connect PWA | Tetris finger movement on main
+name: Connect PWA | Tetris fullscreen on main
 on:
   push:
     branches: [main]
@@ -33,151 +33,144 @@ jobs:
       - name: Apply exact PWA patch
         env:
           CONNECT_PWA_PATCH: |2
-            diff --git a/public/games/mine-tetris-v1/game.mjs b/public/games/mine-tetris-v1/game.mjs
-            index 3a9e554c120ed755f920b3e90bd310c0c6b5da9a..69d7311d25f04535060f0d146629eafb2834b96e 100644
-            --- a/public/games/mine-tetris-v1/game.mjs
-            +++ b/public/games/mine-tetris-v1/game.mjs
-            @@ -20,7 +20,7 @@ for(const [id,p] of [...Object.entries(palette),['X',null]]){
-              }
-              rect('#ffffff3c',2,2,20,1);rect('#0008',2,21,20,1);cells.set(id,c);
-             }
-            -let game=makeGame(),mode='ready',fall=0,last=0,particles=[],best=0;
-            +let game=makeGame(),mode='ready',fall=0,last=0,particles=[],best=0,drag=null;
-             try{best=Math.max(0,Number(localStorage.getItem('mine-demo-best-1'))||0);}catch{}
-             const overlay=$('#overlay'),pause=$('#pause'),start=$('#start');
-             let previewId;
-            @@ -50,7 +50,7 @@ function paint(){
-              for(const p of particles){ctx.globalAlpha=p.life/420;ctx.fillStyle=p.color;ctx.fillRect(p.x|0,p.y|0,p.size,p.size);}ctx.globalAlpha=1;
-             }
-             function setMode(m){
-            - mode=m;overlay.hidden=m==='playing';pause.disabled=m==='ready'||m==='over';pause.textContent=m==='paused'?'▶':'Ⅱ';pause.setAttribute('aria-label',m==='paused'?'Продолжить':'Пауза');
-            + mode=m;drag=null;overlay.hidden=m==='playing';pause.disabled=m==='ready'||m==='over';pause.textContent=m==='paused'?'▶':'Ⅱ';pause.setAttribute('aria-label',m==='paused'?'Продолжить':'Пауза');
-              if(m==='paused'){ $('#heading').textContent='Передышка';$('#subtitle').textContent='Фигуры подождут.';start.textContent='Продолжить';}
-              if(m==='over'){ $('#heading').textContent='Шахта полна';$('#subtitle').textContent='Очки: '+game.score+'. Линии: '+game.lines+'.';start.textContent='Ещё раз';}
-             }
-            @@ -65,8 +65,8 @@ function action(a){
-              if(mode!=='playing')return;
-              if(a==='left'||a==='right')game.move(a==='left'?-1:1,0);
-              if(a==='rotate')game.rotate();
-            - if(a==='drop'){game.drop();fall=0;}
-            - if(a==='down'){game.step(true);fall=0;}
-            + if(a==='drop'){drag=null;game.drop();fall=0;}
-            + if(a==='down'){if(!game.step(true))drag=null;fall=0;}
-              after();
-             }
-             function actStart(){
-            @@ -84,6 +84,31 @@ for(const button of document.querySelectorAll('[data-action]')){
-               button.addEventListener('click',e=>{if(held&&e.detail!==0){e.stopImmediatePropagation();held=false;}},true);
-              }
-             }
-            +// Dragging the field moves only the current piece. Vertical gestures never drop it.
-            +board.addEventListener('pointerdown',e=>{
-            + if(mode!=='playing'||!e.isPrimary||(e.pointerType!=='touch'&&e.pointerType!=='pen'))return;
-            + const cell=board.getBoundingClientRect().width/W;
-            + if(cell>0)drag={id:e.pointerId,x:e.clientX,y:e.clientY,anchor:e.clientX,cell,locked:false};
-            +});
-            +board.addEventListener('pointermove',e=>{
-            + const d=drag;
-            + if(!d||e.pointerId!==d.id||mode!=='playing')return;
-            + if(!d.locked){
-            +  const x=Math.abs(e.clientX-d.x),y=Math.abs(e.clientY-d.y),slop=Math.min(7,d.cell*.45);
-            +  if(y>=slop&&y>=x){drag=null;return;}
-            +  if(x<slop||x<y*1.25)return;
-            +  d.locked=true;
-            + }
-            + let steps=Math.trunc((e.clientX-d.anchor)/d.cell);
-            + const direction=Math.sign(steps);
-            + if(!steps)return;
-            + while(steps!==0){
-            +  if(!game.move(direction,0)){d.anchor=e.clientX;break;}
-            +  d.anchor+=direction*d.cell;steps-=direction;
-            + }
-            + paint();
-            +});
-            +for(const event of ['pointerup','pointercancel','lostpointercapture'])board.addEventListener(event,e=>{if(drag?.id===e.pointerId)drag=null;});
-             document.addEventListener('keydown',e=>{
-              if(e.altKey||e.ctrlKey||e.metaKey)return;
-              const keys={ArrowLeft:'left',ArrowRight:'right',ArrowUp:'rotate',ArrowDown:'down',' ':'drop'};
-            @@ -96,7 +121,7 @@ function loop(now){
-              const dt=Math.min(70,now-(last||now));last=now;
-              if(mode==='playing'){
-               fall+=dt;const delay=Math.max(165,780-Math.floor(game.lines/5)*65);
-            -  if(fall>=delay){fall-=delay;game.step();after();}
-            +  if(fall>=delay){fall-=delay;if(!game.step())drag=null;after();}
-              }
-              if(particles.length){particles=particles.filter(p=>p.life>dt);for(const p of particles){p.life-=dt;p.x+=p.vx*dt/1000;p.y+=p.vy*dt/1000;p.vy+=480*dt/1000;}paint();}
-              requestAnimationFrame(loop);
+            diff --git a/components/ConnectSonicRunner.tsx b/components/ConnectSonicRunner.tsx
+            index 1767748dc05a272acf957b4a2b225eb0432c3bdf..672b66cf38055ca5d7501841fdfefcdddf54d5da 100644
+            --- a/components/ConnectSonicRunner.tsx
+            +++ b/components/ConnectSonicRunner.tsx
+            @@ -308,6 +308,7 @@ export default function ConnectSonicRunner() {
+               const [open, setOpen] = useState(false);
+               const [playing, setPlaying] = useState(false);
+               const [screen, setScreen] = useState<'games' | 'sonic' | 'tetris'>('games');
+            +  const [tetrisFullscreen, setTetrisFullscreen] = useState(false);
+               const [hero, setHero] = useState<HeroId>('sonic');
+               const selectedHero = HEROES.find(option => option.id === hero) ?? HEROES[0];
+               const [mode, setMode] = useState<Mode>('ready');
+            @@ -372,6 +373,7 @@ export default function ConnectSonicRunner() {
+                 game.current = newGame();
+                 modeRef.current = 'ready'; setMode('ready'); setScore(0); setRings(0);
+                 setPlaying(false);
+            +    setTetrisFullscreen(false);
+                 setScreen(window.ConnectAndroid || window.ConnectNative ? 'sonic' : 'games');
+                 setOpen(true);
+               };
+            @@ -515,6 +517,13 @@ export default function ConnectSonicRunner() {
+                   .connect-app .connect-minigames-tetris { padding:5px 4px 2px; overflow:hidden; }
+                   .connect-minigames-tetris .connect-runner-head { margin:0 6px 4px; }
+                   .connect-minigames-tetris .connect-runner-head h2 { font-size:clamp(18px,4.7vw,22px); }
+            +      .connect-app:has(> .main-view > .connect-tetris-fullscreen) > .bottom-nav { display:none; }
+            +      .connect-app .connect-tetris-fullscreen { padding-bottom:max(2px,env(safe-area-inset-bottom)); }
+            +      .connect-tetris-fullscreen .connect-minigames-return > button:not(.connect-tetris-expand) { display:none; }
+            +      .connect-minigames-tetris .connect-minigames-return > button { padding-inline:clamp(7px,2.4vw,14px); }
+            +      .connect-minigames-tetris .connect-minigames-return > .connect-tetris-expand {
+            +        width:44px; height:44px; padding:0; display:grid; place-items:center;
+            +      }
+                   .connect-minigames-frame { display:block; width:100%; min-height:0; flex:1 1 0; border:0; border-radius:13px; background:#0b111b; }
+                   .connect-runner-head h2 { margin:0; font-size:clamp(23px,5.4vw,29px); font-weight:760; }
+                   .connect-runner-head button { border:1px solid rgba(180,211,240,.19); background:rgba(63,88,114,.17); color:var(--text); padding:9px 14px; border-radius:14px; font-weight:600; font-size:13px; }
+            @@ -551,8 +560,17 @@ export default function ConnectSonicRunner() {
+                   </button>
+                 </div>, menu)}
+                 {open && main && createPortal(<section key={screen === 'sonic' && playing ? 'run' : screen}
+            -      className={'connect-runner-screen connect-minigames-root' + (screen === 'tetris' ? ' connect-minigames-tetris' : '')} aria-label="Мини-игры «Если скучно»">
+            +      className={'connect-runner-screen connect-minigames-root' + (screen === 'tetris' ? ' connect-minigames-tetris' + (tetrisFullscreen ? ' connect-tetris-fullscreen' : '') : '')} aria-label="Мини-игры «Если скучно»">
+                   <header className="connect-runner-head"><h2>{screen === 'tetris' ? 'Если скучно' : 'Если скучно 🎮'}</h2><div className="connect-minigames-return">
+            +        {screen === 'tetris' && <button type="button" className="connect-tetris-expand"
+            +          aria-label={tetrisFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}
+            +          title={tetrisFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}
+            +          onClick={() => setTetrisFullscreen(active => !active)}>
+            +          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+            +            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            +            <path d={tetrisFullscreen ? 'M3 9h6V3m12 6h-6V3M3 15h6v6m12-6h-6v6' : 'M3 9V3h6m12 6V3h-6M3 15v6h6m12-6v6h-6'} />
+            +          </svg>
+            +        </button>}
+                     {screen !== 'games' && !window.ConnectAndroid && !window.ConnectNative && <button type="button" onClick={showGames}>К играм</button>}
+                     <button type="button" onClick={closeGame}>Закрыть</button>
+                   </div></header>
             diff --git a/public/games/mine-tetris-v1/style.css b/public/games/mine-tetris-v1/style.css
-            index de7f3f95ef332292f686ba7764a049b3dc194b21..0e348b798e5566fdeef1d222fca45703832539d3 100644
+            index 0e348b798e5566fdeef1d222fca45703832539d3..e8a4769c32175bbd01098e4296bd31163ab1282b 100644
             --- a/public/games/mine-tetris-v1/style.css
             +++ b/public/games/mine-tetris-v1/style.css
-            @@ -14,7 +14,7 @@ button:active{background:#304d72;transform:translateY(1px)}button:focus-visible{
-             small{display:block;color:#b8c5d9;font-size:11px}.stats strong{font-variant-numeric:tabular-nums;font-size:20px;line-height:1.15}
-             .mine{position:relative;display:grid;place-items:center;isolation:isolate;border-radius:16px;overflow:hidden;padding:7px 0;background-color:#1d1b25;background-image:linear-gradient(90deg,#090b1499,transparent 42%,#0a0b1499),url(stone.svg);background-size:auto,80px 80px;border:1px solid #312936}
-             .well{width:var(--board-w);aspect-ratio:1/2;position:relative;isolation:isolate;border:1px solid #5b486c;border-radius:7px;overflow:hidden;box-shadow:0 0 18px #070710;background:#0b0c16}
-            -#board{width:100%;height:100%;display:block;image-rendering:pixelated}
-            +#board{width:100%;height:100%;display:block;image-rendering:pixelated;touch-action:pan-y}
-             .torch{position:absolute;width:clamp(21px,8vw,34px);height:auto;top:51%;filter:drop-shadow(0 0 10px #fd852b) drop-shadow(0 0 21px #e06336);z-index:-1}
-             .torch.left{left:4%}.torch.right{right:4%}
-             .preview{position:absolute;top:12px;right:max(3px,calc((100% - var(--board-w))/10 - 2px));width:clamp(43px,13vw,60px);text-align:center;padding:5px 0;border-radius:9px;box-shadow:0 3px 10px #0006;z-index:2}
+            @@ -29,9 +29,10 @@ small{display:block;color:#b8c5d9;font-size:11px}.stats strong{font-variant-nume
+             .controls button{height:clamp(48px,8svh,64px);border-radius:13px;display:grid;place-content:center;line-height:1.05;gap:3px;box-shadow:0 3px 8px #0004}
+             .controls b{font-size:25px;font-weight:700}.controls span{font-size:10px;color:#bccce3}.hint{text-align:center;color:#a6b0c3;font-size:11px;margin:8px 0 0}
+             @media(min-width:650px){main{padding-top:18px}}
+            -/* Fit the game into the Connect screen, above the messenger's dock. */
+            -:root{--board-w:min(67vw, 260px, max(98px,calc((100svh - 214px) / 2)))}
+            +/* Leave room for the stats and all four controls at either iframe height. */
+            +:root{--board-w:min(67vw, 260px, max(98px,calc((100svh - 244px) / 2)))}
+             @media(max-height:570px){
+            + :root{--board-w:min(67vw, 260px, max(78px,calc((100svh - 202px) / 2)))}
+              main{padding-block:5px}
+              header{height:48px}
+              .stats{height:42px;margin:6px 0;padding:4px}
             diff --git a/tests/pwa-tetris.test.cjs b/tests/pwa-tetris.test.cjs
-            index 701a3b314eeafb90afcf1d6c8f35dd4c2e5e85ea..a176dd7c2097bebea53d9537e3a7057cc0785987 100644
+            index a176dd7c2097bebea53d9537e3a7057cc0785987..c7c78ca5b11202d43f418539429a8e9e986f245d 100644
             --- a/tests/pwa-tetris.test.cjs
             +++ b/tests/pwa-tetris.test.cjs
-            @@ -32,6 +32,34 @@ test('PWA can choose and play Tetris on a small touch screen, then return to Son
-                 await tetris.tap();
-                 const frame = page.frameLocator('iframe[title="Тетрис в шахте"]');
-                 await frame.getByRole('button', { name:'Играть', exact:true }).tap();
-            +    const surface=frame.locator('#board');
-            +    const box=await surface.boundingBox();
-            +    assert.ok(box);
-            +    const client=await page.context().newCDPSession(page);
-            +    const drag=async (dx,dy) => {
-            +      const touch=i=>[{x:box.x+box.width/2+dx*i/4,y:box.y+box.height/2+dy*i/4,id:1}];
-            +      await client.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:touch(0)});
-            +      for(let i=1;i<=4;i++)await client.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:touch(i)});
-            +      await client.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-            +    };
-            +    const column=()=>surface.evaluate(canvas=>{
-            +      const p=canvas.getContext('2d').getImageData(0,0,240,480).data;
-            +      for(let x=0;x<10;x++)for(let y=0;y<20;y++){
-            +        const i=((y*24+12)*240+x*24+12)*4;
-            +        if(p[i]>43||p[i+1]>47)return x;
-            +      }
-            +      return -1;
+            @@ -100,3 +100,44 @@ test('Tetris has one single-cell TNT per bag and completed lines disappear', asy
+               assert.equal(g.lines,1);assert.equal(g.score,138);assert.equal(g.cleared[0].tiles[0],'X');
+               assert.ok(g.board.every(r=>!r.some(Boolean)));
+             });
+            +
+            +test('Tetris fullscreen gives the dock space to the same running game', { timeout: 20000 }, async () => {
+            +  const browser = await chromium.launch({ executablePath: process.env.CONNECT_CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
+            +  try {
+            +    const page = await browser.newPage({ viewport: { width: 390, height: 760 }, hasTouch: true, isMobile: true });
+            +    const withDock = runnerFixture().replace('</style>', '.connect-app{height:100dvh;display:flex;flex-direction:column}.main-view{height:auto;flex:1;min-height:0}.bottom-nav{height:72px}</style>')
+            +      .replace('</div></div><div id="mount">', '</div><nav class="bottom-nav" aria-label="Основная навигация">Настройки</nav></div><div id="mount">');
+            +    await page.route('http://runner.test/**', route => {
+            +      const pathname = new URL(route.request().url()).pathname;
+            +      if (pathname === '/') return route.fulfill({ contentType: types['index.html'], body: withDock });
+            +      const name = pathname.replace('/games/mine-tetris-v1/', '');
+            +      if (!types[name]) return route.fulfill({ status:404 });
+            +      return route.fulfill({ contentType: types[name], body: fs.readFileSync(path.join(dir,name)) });
             +    });
-            +    const first=await column();
-            +    assert.ok(first>1);
-            +    await drag(box.width*.24,0);
-            +    assert.equal(await column(),first+2,'a swipe right follows the finger by two cells');
-            +    await drag(-box.width*.24,0);
-            +    assert.equal(await column(),first,'a swipe left returns the piece');
-            +    await drag(0,-50);
-            +    assert.equal(await column(),first,'a vertical swipe does not move sideways');
-            +    assert.equal(await frame.locator('#score').innerText(),'0','a vertical swipe does not hard drop');
-            +    await client.detach();
-                 const order = await frame.locator('.controls button').evaluateAll(buttons =>
-                   buttons.slice().sort((a,b) => a.getBoundingClientRect().left-b.getBoundingClientRect().left).map(b=>b.getAttribute('aria-label')));
-                 assert.deepEqual(order,['Влево','Вправо','Поворот','Сброс']);
+            +    await page.goto('http://runner.test/');
+            +    await page.getByRole('button', { name: /Если скучно/ }).tap();
+            +    await page.getByRole('button', { name: /^Тетрис в шахте/ }).tap();
+            +    const dock = page.getByRole('navigation', { name:'Основная навигация' });
+            +    assert.equal(await dock.isVisible(), true);
+            +    const frame = page.frameLocator('iframe[title="Тетрис в шахте"]');
+            +    await frame.getByRole('button', { name:'Играть', exact:true }).tap();
+            +    const drop = frame.getByRole('button', {name:'Сброс',exact:true});
+            +    await drop.tap();
+            +    const score = await frame.locator('#score').innerText();
+            +    assert.ok(Number(score)>0);
+            +    const before = await frame.locator('#board').boundingBox();
+            +    assert.equal(await page.getByRole('button',{name:'На весь экран',exact:true}).isVisible(), true, 'Tetris has a separate fullscreen button');
+            +    await page.getByRole('button',{name:'На весь экран',exact:true}).tap();
+            +    assert.equal(await dock.isVisible(), false);
+            +    assert.ok((await frame.locator('#board').boundingBox()).height > before.height);
+            +    assert.equal(await frame.locator('#score').innerText(),score);
+            +    assert.ok(await drop.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+            +    await drop.tap();
+            +    const newScore = await frame.locator('#score').innerText();
+            +    assert.ok(Number(newScore)>Number(score));
+            +    await page.getByRole('button',{name:'Выйти из полноэкранного режима',exact:true}).tap();
+            +    assert.equal(await dock.isVisible(), true);
+            +    assert.equal(await frame.locator('#score').innerText(),newScore);
+            +    assert.equal((await frame.locator('#board').boundingBox()).height, before.height);
+            +  } finally { await browser.close(); }
+            +});
         shell: bash
         run: |
           set -euo pipefail
-          patch="$RUNNER_TEMP/connect-pwa-tetris-buttons.patch"
+          patch="$RUNNER_TEMP/connect-pwa-tetris-fullscreen.patch"
           printf '%s' "$CONNECT_PWA_PATCH" > "$patch"
-          echo "e518b239d2e653963eb039221bdf6a1e1ac7ffd4a5d78a1764df0910d96f4ced  $patch" | sha256sum --check
+          echo "9f787b36bf7c489ab65b2bc4358d0bc263c95bc0d0a9269e24405adc7b4c3c6a  $patch" | sha256sum --check
           if ! git apply --reverse --check "$patch"; then
             sha256sum --check <<'EXPECTED_BASE'
-          98a7fad985293c6ea0501eed7207ccba173c24af8f304f8d640a262557201b62  public/games/mine-tetris-v1/game.mjs
-          0c1bd7fc6fe289b9f8617a220a46a385b1102dd9038db20761151457ff213c46  public/games/mine-tetris-v1/style.css
-          f0abbb1fabcaab39ab7a2eba2ec61df6455e9774c5371682e72680f8bf320e1d  tests/pwa-tetris.test.cjs
+          141fa66045a863827334d51e63b7ef648fd7d1ba1e9027f39055f19e018caf1e  components/ConnectSonicRunner.tsx
+          fbfd724b05bb7ebda5bae3176981b556b4666c88c763c6c3cd2d730bb88e0fcc  public/games/mine-tetris-v1/style.css
+          baf5904c57b360528953810122d66bb5c9e15f45623df8180f4e78ae5a207d34  tests/pwa-tetris.test.cjs
           EXPECTED_BASE
             git apply --check --index "$patch"
             git apply --index "$patch"
           fi
           sha256sum --check <<'EXPECTED_RESULT'
-          775225e63df5b7308a2640f6dc2a729f917dcdcc322d9d8de0eed7fc42cb46e1  public/games/mine-tetris-v1/game.mjs
-          fbfd724b05bb7ebda5bae3176981b556b4666c88c763c6c3cd2d730bb88e0fcc  public/games/mine-tetris-v1/style.css
-          baf5904c57b360528953810122d66bb5c9e15f45623df8180f4e78ae5a207d34  tests/pwa-tetris.test.cjs
+          58e3e3067077fd8033965c0545e344a66392b9f4d269233e68a32cc756ce5cec  components/ConnectSonicRunner.tsx
+          ccea0c76521e28c90597aae9d72bf612d6edde876e19043b4f1dacfdcf415906  public/games/mine-tetris-v1/style.css
+          cd5e9ce9b4ed9898d117262ce04e34a26a4e3b88532f2a3641877490bfb74f8a  tests/pwa-tetris.test.cjs
           EXPECTED_RESULT
           git diff --cached --check
       - run: npm run typecheck
@@ -190,5 +183,5 @@ jobs:
           if git diff --cached --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "feat(pwa): drag Tetris pieces across the board"
+          git commit -m "feat(pwa): add Tetris fullscreen mode"
           git push origin HEAD:refs/heads/main
