@@ -204,7 +204,7 @@ jobs:
             +}
             diff --git a/public/games/mine-tetris-v1/game.mjs b/public/games/mine-tetris-v1/game.mjs
             new file mode 100644
-            index 0000000000000000000000000000000000000000..ac944e22822f105c242ba973069ed55f6b1e2c33
+            index 0000000000000000000000000000000000000000..3a9e554c120ed755f920b3e90bd310c0c6b5da9a
             --- /dev/null
             +++ b/public/games/mine-tetris-v1/game.mjs
             @@ -0,0 +1,104 @@
@@ -311,10 +311,10 @@ jobs:
             + if(particles.length){particles=particles.filter(p=>p.life>dt);for(const p of particles){p.life-=dt;p.x+=p.vx*dt/1000;p.y+=p.vy*dt/1000;p.vy+=480*dt/1000;}paint();}
             + requestAnimationFrame(loop);
             +}
-            +stats();paint();requestAnimationFrame(loop);
+            +stats();paint();start.disabled=false;requestAnimationFrame(loop);
             diff --git a/public/games/mine-tetris-v1/index.html b/public/games/mine-tetris-v1/index.html
             new file mode 100644
-            index 0000000000000000000000000000000000000000..1d2ef00c98e6a8f1c32010994e9e5807ebbad4e3
+            index 0000000000000000000000000000000000000000..0f26d19129f6cbb7cdbde8c1b3dabd46fe520ad2
             --- /dev/null
             +++ b/public/games/mine-tetris-v1/index.html
             @@ -0,0 +1,21 @@
@@ -326,7 +326,7 @@ jobs:
             +<div class="stats"><div><small>Очки</small><strong id="score">0</strong></div><div><small>Линии</small><strong id="lines">0</strong></div><div><small>Рекорд</small><strong id="best">0</strong></div></div>
             +<div class="mine">
             +  <svg class="torch left" viewBox="0 0 16 30" shape-rendering="crispEdges" aria-hidden="true"><path fill="#473023" d="M5 19h8v11H5z"/><path fill="#9b5b32" d="M6 13h5v14H6z"/><path fill="#bd7740" d="M6 14h2v11H6z"/><path fill="#ef702f" d="M4 7h3V2h3v6h3v5h-2v3H5v-2H3v-4h1z"/><path fill="#ffc470" d="M6 8h2V5h2v6h2v3H5v-3h1z"/><path fill="#fff3ac" d="M7 10h3v5H7z"/></svg>
-            +  <div class="well"><canvas id="board" width="240" height="480" aria-label="Игровое поле, 10 на 20 клеток"></canvas><div class="overlay" id="overlay"><div class="panel"><span class="eyebrow">ПОД ЗЕМЛЁЙ</span><h2 id="heading">Спускаемся?</h2><p id="subtitle">Собирай полные ряды. Иногда попадётся одиночный кубик TNT.</p><button id="start" type="button">Играть</button></div></div></div>
+            +  <div class="well"><canvas id="board" width="240" height="480" aria-label="Игровое поле, 10 на 20 клеток"></canvas><div class="overlay" id="overlay"><div class="panel"><span class="eyebrow">ПОД ЗЕМЛЁЙ</span><h2 id="heading">Спускаемся?</h2><p id="subtitle">Собирай полные ряды. Иногда попадётся одиночный кубик TNT.</p><button id="start" type="button" disabled>Играть</button></div></div></div>
             +  <div class="preview"><small>Далее</small><canvas id="next" width="64" height="64" aria-label="Следующая фигура"></canvas></div>
             +  <svg class="torch right" viewBox="0 0 16 30" shape-rendering="crispEdges" aria-hidden="true"><path fill="#473023" d="M5 19h8v11H5z"/><path fill="#9b5b32" d="M6 13h5v14H6z"/><path fill="#bd7740" d="M6 14h2v11H6z"/><path fill="#ef702f" d="M4 7h3V2h3v6h3v5h-2v3H5v-2H3v-4h1z"/><path fill="#ffc470" d="M6 8h2V5h2v6h2v3H5v-3h1z"/><path fill="#fff3ac" d="M7 10h3v5H7z"/></svg>
             +</div>
@@ -348,10 +348,10 @@ jobs:
             +<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 40 40" shape-rendering="crispEdges"><path fill="#1e1c27" d="M0 0h40v40H0z"/><path fill="#282630" d="M3 0h12v5H3zM14 5h11v9H14zM29 2h10v12H29zM0 15h13v9H0zM22 17h12v11H22zM4 27h13v10H4zM22 33h14v7H22z"/><path fill="#13141e" d="M0 2h3v11H0zM7 9h8v7H7zM25 11h7v8h-7zM35 17h5v11h-5zM10 24h9v5h-9zM0 32h6v8H0zM32 29h8v7h-8z"/><path fill="#302832" d="M1 22h7v3H1zM17 0h8v3h-8zM20 24h9v4h-9zM10 30h6v3h-6zM24 33h9v4h-9z"/></svg>
             diff --git a/public/games/mine-tetris-v1/style.css b/public/games/mine-tetris-v1/style.css
             new file mode 100644
-            index 0000000000000000000000000000000000000000..7d0a1d622009684face9c8727e039f244f62de5a
+            index 0000000000000000000000000000000000000000..de7f3f95ef332292f686ba7764a049b3dc194b21
             --- /dev/null
             +++ b/public/games/mine-tetris-v1/style.css
-            @@ -0,0 +1,42 @@
+            @@ -0,0 +1,44 @@
             +:root{color-scheme:dark;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0b111b;color:#f5f7fc;--line:#34445b;--board-w:min(67vw, 260px, max(146px,calc((100svh - 246px) / 2)));--amber:#eab087}
             +*{box-sizing:border-box}
             +body{margin:0;min-height:100vh;min-height:100svh;background:radial-gradient(ellipse at 50% 25%,#1d2b3d 0%,#0e1621 55%,#090f18 100%);overscroll-behavior:none}
@@ -394,12 +394,14 @@ jobs:
             + .controls{margin-top:6px}
             + .hint{margin-top:5px}
             +}
+            +
+            +#start:disabled{opacity:.55;cursor:default}
             diff --git a/tests/pwa-tetris.test.cjs b/tests/pwa-tetris.test.cjs
             new file mode 100644
-            index 0000000000000000000000000000000000000000..7c0abc00be708efe0a7c3d22a6f0e4012b512322
+            index 0000000000000000000000000000000000000000..b64477f19fd7a0df371c2e69818f29acd3d3313c
             --- /dev/null
             +++ b/tests/pwa-tetris.test.cjs
-            @@ -0,0 +1,63 @@
+            @@ -0,0 +1,71 @@
             +const assert = require('node:assert/strict');
             +const fs = require('node:fs');
             +const path = require('node:path');
@@ -416,11 +418,14 @@ jobs:
             +    const errors = [];
             +    page.on('pageerror', e => errors.push(e.message));
             +    await page.addInitScript(() => { if (window===window.top) localStorage.setItem('connect-sonic-runner-best-v1', '7110'); });
-            +    await page.route('http://runner.test/**', route => {
+            +    let unblockGame;
+            +    let gameGate;
+            +    await page.route('http://runner.test/**', async route => {
             +      const pathname = new URL(route.request().url()).pathname;
             +      if (pathname === '/') return route.fulfill({ contentType: types['index.html'], body: runnerFixture() });
             +      const name = pathname.replace('/games/mine-tetris-v1/', '');
             +      if (!types[name]) return route.fulfill({ status:404 });
+            +      if (name==='game.mjs' && gameGate) await gameGate;
             +      return route.fulfill({ contentType: types[name], body: fs.readFileSync(path.join(dir,name)) });
             +    });
             +    await page.goto('http://runner.test/');
@@ -441,7 +446,12 @@ jobs:
             +    await frame.getByRole('button',{name:'Продолжить',exact:true}).last().tap();
             +    await page.getByRole('button',{name:'К играм',exact:true}).tap();
             +    assert.equal(await page.locator('iframe').count(),0);
+            +    gameGate = new Promise(resolve => { unblockGame = resolve; });
             +    await tetris.tap();
+            +    await frame.locator('#start').waitFor({state:'visible'});
+            +    try { assert.equal(await frame.locator('#start').isEnabled(), false, 'start stays disabled until the score has been loaded'); }
+            +    finally { unblockGame(); }
+            +    await frame.locator('#start:enabled').waitFor();
             +    assert.equal(await frame.locator('#best').innerText(),String(score));
             +    await page.getByRole('button',{name:'К играм',exact:true}).tap();
             +    await page.getByRole('button',{name:/^Соник/}).tap();
@@ -480,7 +490,7 @@ jobs:
           set -euo pipefail
           patch="$RUNNER_TEMP/connect-pwa-tetris.patch"
           printf '%s' "$CONNECT_PWA_PATCH" > "$patch"
-          echo "a545f7f1ac1f31a66bfd18c8cf63cfaf5ed34007de27350d61f3ada328d30823  $patch" | sha256sum --check
+          echo "aacd25a89596e6b6658f6e93855eacabc94dc6a57913a2ead68505659fca6f1c  $patch" | sha256sum --check
           if ! git apply --reverse --check "$patch"; then
             sha256sum --check <<'EXPECTED_BASE'
           eacb509aa275a38bc068f92571085df7253e217683f00e0aa99d34c1f338fd69  components/ConnectSonicRunner.tsx
@@ -494,11 +504,11 @@ jobs:
           141fa66045a863827334d51e63b7ef648fd7d1ba1e9027f39055f19e018caf1e  components/ConnectSonicRunner.tsx
           81b551946520b8561afcf1030211b1adc95972b7da8c6a958f9b96bba4e8ed06  package.json
           14e181aecd551c44b0a607aa906d81d15416b3ee75be8db8d0ceee808d51a882  public/games/mine-tetris-v1/engine.mjs
-          68b9621ebe05c07ec1c3319864979c35451e90ec168b53d47ad409640a15c1c0  public/games/mine-tetris-v1/game.mjs
-          8161100a64dc6f466782e0190820608c31dfec21787a951814e7358b7403f9ff  public/games/mine-tetris-v1/index.html
+          98a7fad985293c6ea0501eed7207ccba173c24af8f304f8d640a262557201b62  public/games/mine-tetris-v1/game.mjs
+          bfb981bd8fbcd1f9c69f236f9aa5be832d318cb1c803aa362f42ef031bba6b1d  public/games/mine-tetris-v1/index.html
           4357444012bc3541cff5f2cf4201fc8686b634c31635e05f7f879815d7c59f35  public/games/mine-tetris-v1/stone.svg
-          cf8a6dbd44a28341be8600b80d1f2d04656eabe7d76eca7f9c7db73aaf87ae90  public/games/mine-tetris-v1/style.css
-          fd7a63d0c7024725bd517281e95f13dc3fe7efce7e351811351884325477bae7  tests/pwa-tetris.test.cjs
+          0c1bd7fc6fe289b9f8617a220a46a385b1102dd9038db20761151457ff213c46  public/games/mine-tetris-v1/style.css
+          078ba8bf35255a26989e1de953e7a33055f63998953d0850743c1c4eab99186e  tests/pwa-tetris.test.cjs
           db1e17e601c0b576e7517c6a5fc8c3702c0fec60a556ff86de60b6492bf5b50f  tests/sonic-runner-heroes.test.cjs
           EXPECTED_RESULT
           git diff --cached --check
