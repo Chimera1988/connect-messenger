@@ -50,9 +50,13 @@ if (require.main === module) test('PWA settings → choose any hero → play →
           let pose = cache.get(source);
           if (!pose) {
             const ctx = source.getContext('2d');
-            const face = ctx.getImageData(0, 0, 72, 30).data;
+            // Face strip excludes the location of Tails's raised fingers.
+            const face = ctx.getImageData(10, 0, 43, 26).data;
             const legs = ctx.getImageData(0, 49, 72, 23).data;
-            pose = { face: face.join(','), legs: legs.join(',') };
+            const arms = ctx.getImageData(0, 34, 72, 8).data;
+            const raised = ctx.getImageData(60, 25, 12, 8).data;
+            const raisedPixels = raised.filter((alpha, i) => i % 4 === 3 && alpha > 0).length;
+            pose = { face: face.join(','), legs: legs.join(','), arms: arms.join(','), raisedPixels };
             cache.set(source, pose);
           }
           window.runnerFrames.push({ ...pose, y: args[1] });
@@ -130,9 +134,16 @@ if (require.main === module) test('PWA settings → choose any hero → play →
       const cycle = await page.evaluate(() => ({
         legs: [...new Set(window.runnerFrames.map(frame => frame.legs))],
         faces: [...new Set(window.runnerFrames.map(frame => frame.face))],
+        arms: [...new Set(window.runnerFrames.map(frame => frame.arms))],
+        maxRaisedPixels: Math.max(...window.runnerFrames.map(frame => frame.raisedPixels)),
       }));
       assert.ok(cycle.legs.length >= 4, name + ' changes the leg pixels, not just the sprite position');
       assert.deepEqual(cycle.faces, [still.face], name + ' preserves the face from the supplied image');
+      assert.ok(cycle.arms.length >= 4, name + ' swings the arms through the run cycle');
+      if (name === 'Тейлз') {
+        assert.ok(still.raisedPixels >= 7, 'Tails keeps the raised fingers in the original still');
+        assert.equal(cycle.maxRaisedPixels, 0, 'Tails runs without the raised peace sign');
+      }
       await page.evaluate(() => { window.runnerFrames = []; });
       await canvas.tap();
       await page.waitForFunction(stillY => window.runnerFrames.some(frame => frame.y < stillY - 14), still.y, { timeout: 3500 });

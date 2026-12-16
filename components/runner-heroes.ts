@@ -231,8 +231,115 @@ function trace(ctx: CanvasRenderingContext2D, points: readonly Pixel[]) {
   points.forEach(([x, y], i) => { if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
 }
 
+type ArmRig = {
+  // Near shoulder, far shoulder, and regions occupied by the still's arms.
+  near: Pixel;
+  far: Pixel;
+  cut: readonly (readonly Pixel[])[];
+  fur: string;
+  shade: string;
+  cuff?: string;
+  chest: string;
+};
+
+const ARM_RIGS: Record<HeroId, ArmRig> = {
+  sonic: {
+    near: [41, 38], far: [49, 37], fur: '#f6bc79', shade: '#c57850', chest: '#0751c8',
+    cut: [
+      [[35, 35], [42, 35], [39, 43], [41, 46], [39, 52], [26, 53], [26, 42]],
+      [[53, 38], [65, 38], [65, 52], [47, 52], [46, 46]],
+    ],
+  },
+  tails: {
+    near: [39, 39], far: [48, 36], fur: '#ffa82d', shade: '#b95a10', chest: '#ec8a13',
+    cut: [
+      [[37, 35], [43, 37], [40, 43], [40, 52], [34, 55], [25, 55], [24, 49], [27, 44]],
+      [[60, 23], [72, 23], [72, 48], [53, 48], [51, 45], [50, 37], [55, 33], [56, 27]],
+    ],
+  },
+  knuckles: {
+    near: [34, 37], far: [44, 36], fur: '#ed263d', shade: '#ae1228', chest: '#d4122d',
+    cut: [
+      [[13, 43], [19, 37], [27, 37], [35, 41], [35, 49], [29, 55], [11, 55], [11, 45]],
+      [[53, 30], [67, 29], [70, 38], [69, 49], [46, 49], [45, 37]],
+    ],
+  },
+  shadow: {
+    near: [34, 34], far: [43, 34], fur: '#343047', shade: '#21192d', cuff: '#f6bb36', chest: '#302d41',
+    cut: [
+      [[32, 29], [45, 29], [56, 31], [57, 40], [49, 44], [26, 44], [26, 37]],
+    ],
+  },
+  amy: {
+    near: [35, 36], far: [44, 34], fur: '#ffc182', shade: '#cf794e', cuff: '#ffcb35', chest: '#de1538',
+    cut: [
+      [[9, 29], [21, 28], [26, 32], [31, 31], [36, 34], [29, 41], [19, 45], [8, 43]],
+      [[54, 25], [61, 24], [67, 26], [68, 34], [64, 42], [49, 44], [45, 38], [50, 34]],
+    ],
+  },
+};
+
+// Elbow and fist offsets from the shoulder. The same side's arm drives
+// backward when its leg is forward; the opposite side is half a cycle out.
+const ARM_SWING = [
+  [-10, 7, -5, 10], [-8, 9, -1, 12], [-5, 10, 3, 10], [0, 9, 8, 8],
+  [5, 7, 13, 5], [6, 6, 14, 4], [3, 7, 10, 6], [-4, 8, 3, 10],
+] as const;
+type ArmPose = readonly [number, number, number, number];
+const JUMP_ARMS: readonly [ArmPose, ArmPose] = [[-7, 6, -8, 9], [5, 7, 12, 3]];
+
+function fillPolygon(ctx: CanvasRenderingContext2D, color: string, points: readonly Pixel[]) {
+  trace(ctx, points);
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+function drawArm(
+  ctx: CanvasRenderingContext2D,
+  hero: HeroId,
+  rig: ArmRig,
+  pose: ArmPose,
+  far: boolean,
+) {
+  const [sx, sy] = far ? rig.far : rig.near;
+  const [ex, ey, fx, fy] = pose;
+  const x = sx + fx;
+  const y = sy + fy;
+  const ink = '#140e21';
+  trace(ctx, [[sx, sy], [sx + ex, sy + ey], [x, y]]);
+  ctx.strokeStyle = ink; ctx.lineWidth = far ? 6 : 8; ctx.stroke();
+  ctx.strokeStyle = far ? rig.shade : rig.fur; ctx.lineWidth = far ? 3 : 5; ctx.stroke();
+
+  ctx.save();
+  ctx.translate(x, y);
+  if (hero === 'knuckles' && !far) ctx.scale(1.2, 1.15);
+  else if (far) ctx.scale(.9, .92);
+  // A closed running fist, not a held-up gesture. Dark glove shadows keep
+  // the hands legible in front of white chests and in the background layer.
+  fillPolygon(ctx, ink, [[-7,-3],[-3,-7],[3,-7],[6,-4],[7,1],[4,6],[-3,7],[-7,4]]);
+  fillPolygon(ctx, far ? '#b1bbdc' : '#f5f7ff', [[-5,-2],[-2,-5],[2,-5],[4,-3],[5,1],[3,4],[-3,5],[-5,3]]);
+  fillPolygon(ctx, far ? '#7886aa' : '#acb9e2', [[-4,1],[-1,3],[4,2],[3,4],[-3,5],[-5,3]]);
+  ctx.fillStyle = far ? '#8596b8' : '#c1cbea';
+  ctx.fillRect(1, -3, 2, 1);
+  ctx.fillRect(2, 0, 2, 1);
+  if (hero === 'knuckles') {
+    fillPolygon(ctx, ink, [[0,-5],[3,-9],[6,-5]]);
+    fillPolygon(ctx, '#f5f7ff', [[1,-5],[3,-7],[5,-5]]);
+  }
+  ctx.restore();
+
+  if (rig.cuff) {
+    // Replace the pose's cuff along with its hand; keep each character's gold.
+    const wx = Math.round(x + (ex - fx) * .52);
+    const wy = Math.round(y + (ey - fy) * .52);
+    fillPolygon(ctx, ink, [[wx-3,wy-3],[wx+2,wy-4],[wx+4,wy+2],[wx,wy+4],[wx-3,wy+2]]);
+    fillPolygon(ctx, rig.cuff, [[wx-2,wy-2],[wx+1,wy-3],[wx+3,wy+1],[wx,wy+2],[wx-2,wy+1]]);
+  }
+}
+
 function makeGait(hero: HeroId, still: HTMLCanvasElement) {
   const rig = RIGS[hero];
+  const arms = ARM_RIGS[hero];
   const body = canvasGrid();
   const bodyCtx = body.getContext('2d');
   if (!bodyCtx) return { steps: [still], jump: still };
@@ -240,6 +347,19 @@ function makeGait(hero: HeroId, still: HTMLCanvasElement) {
   bodyCtx.globalCompositeOperation = 'destination-out';
   trace(bodyCtx, rig.cut);
   bodyCtx.fill();
+  for (const mask of arms.cut) { trace(bodyCtx, mask); bodyCtx.fill(); }
+  bodyCtx.globalCompositeOperation = 'destination-over';
+  const [nx, ny] = arms.near;
+  const [fx, fy] = arms.far;
+  const [hx, hy] = rig.hip;
+  fillPolygon(bodyCtx, arms.chest, [
+    [nx - 3, ny - 1], [fx, fy - 3], [fx + 1, fy + 5], [hx + 5, hy + 2], [hx - 6, hy + 3], [nx - 4, ny + 5],
+  ]);
+  if (hero === 'shadow') {
+    // His crossed gloves covered the white tuft in the supplied still.
+    bodyCtx.globalCompositeOperation = 'source-over';
+    fillPolygon(bodyCtx, '#f5f5ff', [[37,32],[44,32],[46,37],[42,36],[40,39],[37,37]]);
+  }
 
   const [sx, sy, sw, sh] = rig.shoe;
   const shoe = document.createElement('canvas');
@@ -249,7 +369,7 @@ function makeGait(hero: HeroId, still: HTMLCanvasElement) {
   shoeCtx.drawImage(still, sx, sy, sw, sh, 0, 0, sw, sh);
 
   type Step = readonly [number, number, number, number, number];
-  function pose(back: Step, front: Step) {
+  function pose(back: Step, front: Step, farArm: ArmPose, nearArm: ArmPose) {
     const frame = canvasGrid();
     const ctx = frame.getContext('2d', { willReadFrequently: true });
     if (!ctx) return still;
@@ -273,9 +393,11 @@ function makeGait(hero: HeroId, still: HTMLCanvasElement) {
       else ctx.drawImage(shoe, -9, -6, 19, 12);
       ctx.restore();
     }
+    drawArm(ctx, hero, arms, farArm, true);
     limb(back, true);
     limb(front, false);
     ctx.drawImage(body, 0, 0);
+    drawArm(ctx, hero, arms, nearArm, false);
     // Keep the new limb contours as hard pixels like the supplied portraits.
     const pixels = ctx.getImageData(0, 0, GRID, GRID);
     for (let i = 3; i < pixels.data.length; i += 4) pixels.data[i] = pixels.data[i] >= 128 ? 255 : 0;
@@ -283,8 +405,11 @@ function makeGait(hero: HeroId, still: HTMLCanvasElement) {
     return frame;
   }
   return {
-    steps: STEPS.map((step, i) => pose(STEPS[(i + STEPS.length / 2) % STEPS.length], step)),
-    jump: pose(TUCK[0], TUCK[1]),
+    steps: STEPS.map((step, i) => {
+      const opposite = (i + STEPS.length / 2) % STEPS.length;
+      return pose(STEPS[opposite], step, ARM_SWING[opposite], ARM_SWING[i]);
+    }),
+    jump: pose(TUCK[0], TUCK[1], JUMP_ARMS[0], JUMP_ARMS[1]),
   };
 }
 
