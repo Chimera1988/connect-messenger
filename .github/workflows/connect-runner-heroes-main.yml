@@ -1,0 +1,416 @@
+name: Connect PWA | Runner heroes on main
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-runner-heroes-main.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: connect-runner-heroes-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+  CI: 'true'
+jobs:
+  verify-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium
+      - run: node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath())"
+      - name: Apply exact PWA patch
+        env:
+          CONNECT_RUNNER_PATCH: |2
+            diff --git a/components/ConnectSonicRunner.tsx b/components/ConnectSonicRunner.tsx
+            index 6a4e6b0..41c1738 100644
+            --- a/components/ConnectSonicRunner.tsx
+            +++ b/components/ConnectSonicRunner.tsx
+            @@ -2,6 +2,7 @@
+             
+             import { useCallback, useEffect, useRef, useState } from 'react';
+             import { createPortal } from 'react-dom';
+            +import { drawGuestHero, HEROES, type HeroId } from './runner-heroes';
+             
+             /**
+              * A self-contained retro Sonic-themed jump runner for Connect.
+            @@ -86,6 +87,22 @@ function sonic(ctx: CanvasRenderingContext2D, x: number, ground: number, jumpOff
+               ctx.restore();
+             }
+             
+            +function drawHero(ctx: CanvasRenderingContext2D, hero: HeroId, x: number, ground: number, offset: number, tick: number) {
+            +  if (hero === 'sonic') sonic(ctx, x, ground, offset, tick);
+            +  else drawGuestHero(ctx, hero, x, ground, offset, tick);
+            +}
+            +
+            +function HeroPortrait({ hero }: { hero: HeroId }) {
+            +  const ref = useRef<HTMLCanvasElement>(null);
+            +  useEffect(() => {
+            +    const ctx = ref.current?.getContext('2d');
+            +    if (!ctx) return;
+            +    ctx.clearRect(0, 0, 64, 64);
+            +    drawHero(ctx, hero, 7, 60, 0, 0);
+            +  }, [hero]);
+            +  return <canvas ref={ref} width={64} height={64} aria-hidden="true" />;
+            +}
+            +
+             // Low Buzz Bombers must be jumped; high ones are safe to run underneath.
+             // A tiny hover movement is shared by drawing and collision detection.
+             function enemyAltitude(enemy: Enemy, seconds: number): number {
+            @@ -162,7 +179,7 @@ function ringSprite(ctx: CanvasRenderingContext2D, x: number, y: number, time: n
+               ctx.restore();
+             }
+             
+            -function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, game: Game, mode: Mode) {
+            +function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, game: Game, mode: Mode, hero: HeroId) {
+               const ground = h - 59;
+               const dt = game.elapsed;
+               // Retro Green-Hill-like world, original canvas geometry and pixel sprites.
+            @@ -204,7 +221,7 @@ function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, game: Ga
+               // Sprite shadow changes with jump height.
+               const shadowOffset = Math.abs(game.jumpOffset);
+               rounded(ctx, PLAYER_X + 13 - Math.min(shadowOffset * .12, 8), ground + 1, 30 + Math.min(shadowOffset * .2, 16), 3, 1, '#182c3155');
+            -  sonic(ctx, PLAYER_X, ground, game.jumpOffset, game.elapsed);
+            +  drawHero(ctx, hero, PLAYER_X, ground, game.jumpOffset, game.elapsed);
+               if (mode !== 'running' && mode !== 'over') {
+                 ctx.fillStyle = '#09203811'; ctx.fillRect(0, 0, w, h);
+               }
+            @@ -214,6 +231,9 @@ export default function ConnectSonicRunner() {
+               const [menu, setMenu] = useState<Element | null>(null);
+               const [main, setMain] = useState<Element | null>(null);
+               const [open, setOpen] = useState(false);
+            +  const [playing, setPlaying] = useState(false);
+            +  const [hero, setHero] = useState<HeroId>('sonic');
+            +  const selectedHero = HEROES.find(option => option.id === hero) ?? HEROES[0];
+               const [mode, setMode] = useState<Mode>('ready');
+               const [score, setScore] = useState(0);
+               const [rings, setRings] = useState(0);
+            @@ -275,13 +295,20 @@ export default function ConnectSonicRunner() {
+                 } catch { bestRef.current = 0; setBest(0); }
+                 game.current = newGame();
+                 modeRef.current = 'ready'; setMode('ready'); setScore(0); setRings(0);
+            -    setOpen(true);
+            +    setPlaying(false); setOpen(true);
+               };
+             
+               const closeGame = () => { setOpen(false); modeRef.current = 'ready'; };
+            +  const showPicker = () => {
+            +    modeRef.current = 'ready';
+            +    setMode('ready');
+            +    game.current = newGame();
+            +    setScore(0); setRings(0);
+            +    setPlaying(false);
+            +  };
+             
+               useEffect(() => {
+            -    if (!open) return;
+            +    if (!open || !playing || !main) return;
+                 const el = canvas.current;
+                 if (!el) return;
+                 const ctx = el.getContext('2d');
+            @@ -362,7 +389,7 @@ export default function ConnectSonicRunner() {
+                       hudAt.current = time; setScore(g.score); setRings(g.ringsCollected);
+                     }
+                   }
+            -      drawScene(gameContext, width, height, g, modeRef.current);
+            +      drawScene(gameContext, width, height, g, modeRef.current, hero);
+                   request = requestAnimationFrame(step);
+                 }
+                 request = requestAnimationFrame(step);
+            @@ -371,7 +398,7 @@ export default function ConnectSonicRunner() {
+                   window.removeEventListener('resize', resize);
+                   document.removeEventListener('keydown', onKey);
+                 };
+            -  }, [open, finish, jump]);
+            +  }, [open, playing, main, hero, finish, jump]);
+             
+               return <>
+                 <style>{`
+            @@ -414,6 +441,14 @@ export default function ConnectSonicRunner() {
+                   .connect-runner-actions { margin-top:13px; display:flex; gap:9px; }
+                   .connect-runner-actions button { border:1px solid rgba(190,218,255,.16); color:var(--text); border-radius:15px; padding:12px 13px; flex:1; min-height:46px; background:rgba(39,63,82,.56); font-size:14px; font-weight:700; }
+                   .connect-runner-actions button.primary { background:var(--accent); color:#fff; border-color:transparent; }
+            +      .connect-runner-picker { width:min(100%,520px); margin:0 auto; padding:6px; }
+            +      .connect-runner-picker h3 { margin:2px 0 5px; font-size:clamp(22px,6vw,30px); }
+            +      .connect-runner-picker p { margin:0 0 14px; color:var(--muted); font-size:13px; line-height:1.45; }
+            +      .connect-runner-heroes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+            +      .connect-runner-hero { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:94px; min-width:0; padding:6px 2px; border-radius:17px; border:1px solid rgba(180,211,240,.25); background:rgba(70,102,144,.18); color:var(--text); font:inherit; font-size:clamp(11px,3.5vw,14px); font-weight:700; cursor:pointer; }
+            +      .connect-runner-hero canvas { display:block; width:clamp(46px,16vw,64px); height:auto; image-rendering:pixelated; }
+            +      .connect-runner-hero[aria-pressed=true] { border-color:var(--hero-accent); background:color-mix(in srgb,var(--hero-accent) 24%,var(--bg)); box-shadow:inset 0 0 0 1px var(--hero-accent); }
+            +      .connect-runner-screen button:focus-visible { outline:2px solid var(--text); outline-offset:2px; }
+                   .connect-runner-tip { margin:12px 5px 3px; color:var(--muted); text-align:center; font-size:12px; line-height:1.45; }
+                   @media (max-height:700px) { .connect-runner-frame canvas { height:clamp(235px,40dvh,310px); } .connect-runner-subtitle { margin-bottom:8px; } }
+                   @media (prefers-reduced-motion:reduce) { .connect-runner-actions button { transition:none; } }
+            @@ -421,27 +456,43 @@ export default function ConnectSonicRunner() {
+                 {menu && createPortal(<div className="connect-runner-settings-item">
+                   <button type="button" className="settings-menu-row" onClick={openGame}>
+                     <span className="setting-icon" aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M6 8.5h12a3.5 3.5 0 0 1 3.3 2.4l1.2 5a2.5 2.5 0 0 1-4 2.7l-3.2-2.6H8.7l-3.2 2.6a2.5 2.5 0 0 1-4-2.7l1.2-5A3.5 3.5 0 0 1 6 8.5Z"/><path d="M7.5 11.5v4m-2-2h4"/><circle cx="16" cy="12" r=".75" fill="currentColor" stroke="none"/><circle cx="18.5" cy="14.5" r=".75" fill="currentColor" stroke="none"/></svg></span>
+            -        <span><strong>Если скучно</strong><small>Соник: прыжки, роботы и кольца</small></span>
+            +        <span><strong>Если скучно</strong><small>Прыжки, роботы и кольца</small></span>
+                     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                   </button>
+                 </div>, menu)}
+            -    {open && main && createPortal(<section className="connect-runner-screen" aria-label="Мини-игра Соник">
+            +    {open && main && createPortal(<section key={playing ? 'game' : 'picker'} className="connect-runner-screen" aria-label="Мини-игра «Если скучно»">
+                   <header className="connect-runner-head"><h2>Если скучно 🎮</h2><button type="button" onClick={closeGame}>Закрыть</button></header>
+            -      <p className="connect-runner-subtitle">Пиксельный Соник против роботов доктора Эггмана</p>
+            +      {!playing ? <div className="connect-runner-picker">
+            +        <h3>Выбери героя</h3>
+            +        <p>Пять героев против роботов доктора Эггмана. У всех одинаковые правила, а рекорд общий.</p>
+            +        <div className="connect-runner-heroes" role="group" aria-label="Герои">
+            +          {HEROES.map(option => <button key={option.id} type="button" className="connect-runner-hero"
+            +            aria-pressed={option.id === hero} style={{ '--hero-accent': option.accent } as React.CSSProperties}
+            +            onClick={() => setHero(option.id)}>
+            +            <HeroPortrait hero={option.id} />
+            +            <span>{option.name}</span>
+            +          </button>)}
+            +        </div>
+            +        <div className="connect-runner-actions">
+            +          <button type="button" className="primary" onClick={() => setPlaying(true)}>▶ Играть</button>
+            +        </div>
+            +      </div> : <>
+            +      <p className="connect-runner-subtitle">Герой: {selectedHero.name} · Против роботов доктора Эггмана</p>
+                   <div className="connect-runner-points" aria-live="off">
+                     <span><strong>{score}</strong><small>Очки</small></span>
+                     <span><strong>{rings} ◉</strong><small>Кольца</small></span>
+                     <span><strong>{best}</strong><small>Рекорд</small></span>
+                   </div>
+                   <div className="connect-runner-frame">
+            -        <canvas ref={canvas} onPointerDown={() => jump()} aria-label="Игровое поле. Нажмите, чтобы прыгнуть."/>
+            +        <canvas ref={canvas} onPointerDown={() => jump()} aria-label={`Игровое поле: ${selectedHero.name}. Нажмите, чтобы прыгнуть.`}/>
+                     {mode !== 'running' && <div className="connect-runner-message"><strong>{mode === 'over' ? 'Игра окончена!' : 'Готов к забегу?'}</strong><p>{mode === 'over' ? `Счёт: ${score}. Ещё одну попытку?` : 'Перепрыгивай наземных и низких роботов. Под высоко летящими Базз Бомберами пробегай снизу! Собирай кольца.'}</p></div>}
+                   </div>
+                   <div className="connect-runner-actions">
+                     <button type="button" className="primary" onClick={mode === 'running' ? jump : start}>{mode === 'running' ? '↑ Прыжок' : mode === 'over' ? '↻ Ещё раз' : '▶ Начать'}</button>
+            -        <button type="button" onClick={closeGame}>Вернуться</button>
+            +        <button type="button" onClick={showPicker}>Сменить героя</button>
+                   </div>
+                   <p className="connect-runner-tip">Наземных и низких роботов перепрыгивай, а под высокими пролети… точнее, пробеги! На iPhone — касание, на компьютере — пробел или ↑. Рекорд сохраняется.</p>
+            +      </>}
+                 </section>, main)}
+               </>;
+             }
+            diff --git a/components/runner-heroes.ts b/components/runner-heroes.ts
+            new file mode 100644
+            index 0000000..c811b60
+            --- /dev/null
+            +++ b/components/runner-heroes.ts
+            @@ -0,0 +1,75 @@
+            +export const HEROES = [
+            +  { id: 'sonic', name: 'Соник', accent: '#459cff' },
+            +  { id: 'tails', name: 'Тейлз', accent: '#ffb34e' },
+            +  { id: 'knuckles', name: 'Наклз', accent: '#ff6176' },
+            +  { id: 'shadow', name: 'Шедоу', accent: '#f67d7f' },
+            +  { id: 'amy', name: 'Эми Роуз', accent: '#ff8bcc' },
+            +] as const;
+            +
+            +export type HeroId = (typeof HEROES)[number]['id'];
+            +
+            +export function drawGuestHero(
+            +  ctx: CanvasRenderingContext2D,
+            +  id: Exclude<HeroId, 'sonic'>,
+            +  x: number,
+            +  ground: number,
+            +  jumpOffset: number,
+            +  tick: number,
+            +) {
+            +  const scale = 2;
+            +  const white = '#fff5e3', skin = '#f6bc89', ink = '#161c33';
+            +  const step = jumpOffset < -6 ? 0 : Math.floor(tick * 12) % 2 * 2;
+            +  const p = (color: string, a: number, b: number, w: number, h: number) => {
+            +    ctx.fillStyle = color;
+            +    ctx.fillRect(a * scale, b * scale, w * scale, h * scale);
+            +  };
+            +  ctx.save();
+            +  ctx.translate(Math.round(x), Math.round(ground + jumpOffset - 58));
+            +
+            +  if (id === 'tails') {
+            +    // Tall fox ears and two separated white-tipped tails.
+            +    p('#b85b19', 0, 15, 11, 5); p('#e88c2a', 2, 14, 11, 4); p(white, 0, 14, 4, 4);
+            +    p('#b85b19', 0, 21, 11, 4); p('#ffbb4e', 2, 20, 10, 4); p(white, 0, 22, 4, 3);
+            +    p('#e98a2c', 8, 2, 4, 10); p('#ffbd50', 18, 0, 4, 10);
+            +    p(white, 9, 4, 2, 4); p(white, 19, 3, 2, 4);
+            +    p('#fba437', 7, 7, 16, 11); p('#ffc568', 12, 6, 9, 4);
+            +    p(white, 6, 14, 4, 4); p(white, 13, 14, 12, 5);
+            +    p('#fba437', 9, 18, 11, 7); p(white, 15, 19, 5, 5); p(white, 7, 21, 5, 4);
+            +    p(white, 17, 9, 5, 7); p('#3d70ad', 20, 10, 2, 5); p(ink, 23, 14, 3, 2);
+            +    p('#e3404c', 6 + step, 26, 10, 3); p('#e3404c', 14 - step, 27, 11, 3);
+            +    p(white, 11 + step, 26, 5, 2); p(white, 20 - step, 27, 5, 2);
+            +  } else if (id === 'knuckles') {
+            +    // Long red quills, crescent chest mark, and blocky spiked glove.
+            +    p('#9b1d38', 3, 9, 9, 11); p('#ba2741', 4, 13, 4, 9); p('#9b1d38', 9, 15, 4, 8);
+            +    p('#eb4054', 6, 6, 16, 11); p('#ff6671', 10, 4, 9, 4);
+            +    p('#e23652', 10, 17, 12, 8); p(white, 13, 18, 7, 2); p(white, 15, 20, 3, 1);
+            +    p(skin, 15, 13, 10, 5); p(white, 16, 8, 6, 6); p('#6b52ad', 20, 10, 2, 4); p(ink, 23, 13, 3, 2);
+            +    p(white, 4, 20, 7, 5); p('#cadbec', 2, 21, 3, 2); p(white, 3, 19, 3, 2);
+            +    p('#3bb881', 6 + step, 25, 9, 2); p('#35a775', 14 - step, 26, 8, 2);
+            +    p('#f24a41', 5 + step, 27, 11, 2); p('#f24a41', 13 - step, 28, 12, 2);
+            +    p('#ffda50', 12 + step, 27, 4, 2); p('#ffda50', 21 - step, 28, 4, 2);
+            +  } else if (id === 'shadow') {
+            +    // Upturned quills, red stripes and gold hover-shoe cuffs.
+            +    p('#24243a', 0, 2, 5, 5); p('#24243a', 3, 5, 10, 10); p('#25253b', 9, 1, 5, 10);
+            +    p('#33344b', 8, 6, 15, 13); p('#24243a', 4, 14, 12, 5);
+            +    p('#dd314d', 1, 3, 3, 2); p('#dc304a', 4, 6, 3, 3); p('#ed3b52', 10, 2, 2, 7);
+            +    p(skin, 14, 14, 11, 4); p(white, 17, 9, 5, 5); p('#d73449', 20, 10, 2, 4); p(ink, 23, 14, 3, 2);
+            +    p('#25253b', 9, 18, 12, 8); p(white, 13, 19, 7, 3); p(white, 15, 22, 3, 2);
+            +    p(white, 5, 21, 6, 4); p('#ffd259', 10, 22, 2, 3);
+            +    p('#f6cb59', 7 + step, 25, 5, 2); p('#f6cb59', 16 - step, 26, 4, 2);
+            +    p(white, 5 + step, 27, 11, 2); p(white, 13 - step, 28, 12, 2);
+            +    p('#e5324b', 12 + step, 27, 4, 2); p('#e5324b', 21 - step, 28, 4, 2);
+            +  } else {
+            +    // Pink bob, red headband and dress, tall boots.
+            +    p('#ca4c88', 4, 8, 8, 10); p('#d95a97', 6, 13, 7, 6);
+            +    p('#f378b9', 7, 5, 15, 12); p('#fb9fcd', 10, 3, 10, 6);
+            +    p('#dc3850', 8, 5, 12, 2); p('#dc3850', 6, 6, 3, 5);
+            +    p(skin, 14, 12, 11, 5); p(white, 17, 8, 5, 6); p('#2b906c', 20, 9, 2, 5); p(ink, 23, 13, 3, 2);
+            +    p('#ed4771', 10, 17, 10, 6); p('#d93962', 7, 21, 15, 4); p('#ffe4ee', 7, 24, 15, 1);
+            +    p(white, 4, 20, 6, 4); p('#ffcc57', 9, 20, 2, 3);
+            +    p('#d62d53', 8 + step, 25, 6, 4); p('#d62d53', 15 - step, 26, 7, 4);
+            +    p(white, 10 + step, 25, 2, 3); p(white, 18 - step, 26, 2, 3);
+            +    p('#d62d53', 7 + step, 28, 9, 2); p('#d62d53', 14 - step, 29, 11, 1);
+            +  }
+            +  ctx.restore();
+            +}
+            diff --git a/package.json b/package.json
+            index 79d0e0a..278fd8b 100644
+            --- a/package.json
+            +++ b/package.json
+            @@ -7,7 +7,7 @@
+                 "build": "next build",
+                 "start": "next start",
+                 "typecheck": "tsc --noEmit",
+            -    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs"
+            +    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs"
+               },
+               "dependencies": {
+                 "@supabase/supabase-js": "2.57.0",
+            diff --git a/tests/sonic-runner-heroes.test.cjs b/tests/sonic-runner-heroes.test.cjs
+            new file mode 100644
+            index 0000000..2856bc5
+            --- /dev/null
+            +++ b/tests/sonic-runner-heroes.test.cjs
+            @@ -0,0 +1,84 @@
+            +const assert = require('node:assert/strict');
+            +const fs = require('node:fs');
+            +const path = require('node:path');
+            +const test = require('node:test');
+            +const ts = require('typescript');
+            +const { chromium } = require('playwright-core');
+            +const root = path.join(__dirname, '..');
+            +
+            +function runnerFixture() {
+            +  const sources = {};
+            +  for (const [id, file] of Object.entries({
+            +    react: 'react/cjs/react.production.js',
+            +    'react/jsx-runtime': 'react/cjs/react-jsx-runtime.production.js',
+            +    'react-dom': 'react-dom/cjs/react-dom.production.js',
+            +    'react-dom/client': 'react-dom/cjs/react-dom-client.production.js',
+            +    scheduler: 'scheduler/cjs/scheduler.production.js',
+            +  })) sources[id] = fs.readFileSync(path.join(root, 'node_modules', file), 'utf8');
+            +  for (const [id, name] of [['runner', 'ConnectSonicRunner'], ['./runner-heroes', 'runner-heroes']]) {
+            +    const file = path.join(root, 'components', name + (id === 'runner' ? '.tsx' : '.ts'));
+            +    if (fs.existsSync(file)) sources[id] = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+            +      compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+            +    }).outputText;
+            +  }
+            +  return `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+            +  <style>body{margin:0}.connect-app{--bg:#0d141e;--text:#fff;--muted:#aab8ca;--accent:#007cec;--wave-secondary:#246ea8}.main-view{height:100dvh;position:relative}*,*::before,*::after{box-sizing:border-box}</style>
+            +  <div class="connect-app"><div class="main-view"><div class="settings-content"><div class="settings-menu"></div></div></div></div><div id="mount"></div>
+            +  <script>
+            +    const modules = {${Object.entries(sources).map(([id, source]) => JSON.stringify(id) + ':(require,module,exports)=>{\n' + source + '\n}').join(',')}};
+            +    const cache = {};
+            +    function load(id) { if (!cache[id]) { const module = cache[id] = {exports:{}}; modules[id](load,module,module.exports); } return cache[id].exports; }
+            +    load('react-dom/client').createRoot(document.getElementById('mount')).render(load('react').createElement(load('runner').default));
+            +  </script></html>`;
+            +}
+            +module.exports = runnerFixture;
+            +if (require.main === module) test('PWA settings → choose any hero → play → change hero', { timeout: 45000 }, async () => {
+            +  const browser = await chromium.launch({ executablePath: process.env.CONNECT_CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
+            +  try {
+            +    const page = await browser.newPage({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
+            +    const errors = [];
+            +    page.on('pageerror', e => errors.push(e.message));
+            +    await page.route('http://runner.test/', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: runnerFixture() }));
+            +    await page.addInitScript(() => localStorage.setItem('connect-sonic-runner-best-v1', '7110'));
+            +    await page.goto('http://runner.test/');
+            +    await page.getByRole('button', { name: /Если скучно/ }).tap();
+            +    const picker = page.getByRole('heading', { name: 'Выбери героя' });
+            +    await picker.waitFor({ timeout: 3500 });
+            +    assert.equal(await page.locator('.connect-runner-frame canvas').count(), 0);
+            +    const portraits = new Set(await page.locator('.connect-runner-hero canvas').evaluateAll(canvases => canvases.map(c => c.toDataURL())));
+            +    assert.equal(portraits.size, 5, 'each hero must have a distinct pixel sprite');
+            +    const colors = {
+            +      'Соник': [20, 104, 234], 'Тейлз': [251, 164, 55], 'Наклз': [235, 64, 84],
+            +      'Шедоу': [51, 52, 75], 'Эми Роуз': [243, 120, 185],
+            +    };
+            +    for (const name of ['Соник', 'Тейлз', 'Наклз', 'Шедоу', 'Эми Роуз']) {
+            +      const choice = page.getByRole('button', { name, exact: true });
+            +      await choice.tap();
+            +      assert.equal(await choice.getAttribute('aria-pressed'), 'true');
+            +      await page.getByRole('button', { name: /Играть/ }).tap();
+            +      assert.equal(await picker.count(), 0);
+            +      assert.equal(await page.getByText('7110', { exact: true }).count(), 1);
+            +      const canvas = page.getByLabel('Игровое поле: ' + name + '. Нажмите, чтобы прыгнуть.');
+            +      await canvas.waitFor();
+            +      await page.waitForFunction(expected => {
+            +        const c = document.querySelector('.connect-runner-frame canvas');
+            +        if (!c) return false;
+            +        const scale = Math.min(window.devicePixelRatio || 1, 2);
+            +        const ground = c.height - 59 * scale;
+            +        const pixels = c.getContext('2d').getImageData(57 * scale, ground - 58 * scale, 54 * scale, 58 * scale).data;
+            +        for (let i = 0; i < pixels.length; i += 4) {
+            +          if (pixels[i + 3] === 255 && expected.every((channel, j) => Math.abs(channel - pixels[i + j]) < 22)) return true;
+            +        }
+            +        return false;
+            +      }, colors[name], { timeout: 3500 });
+            +      await page.getByRole('button', { name: /Начать/ }).tap();
+            +      await page.getByRole('button', { name: /Прыжок/ }).waitFor();
+            +      await canvas.tap();
+            +      await page.getByRole('button', { name: 'Сменить героя' }).tap();
+            +      await picker.waitFor();
+            +    }
+            +    await page.getByRole('button', { name: 'Закрыть' }).tap();
+            +    assert.equal(await picker.count(), 0);
+            +    assert.deepEqual(errors, []);
+            +  } finally { await browser.close(); }
+            +});
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/connect-runner-heroes.patch"
+          printf '%s' "$CONNECT_RUNNER_PATCH" > "$patch"
+          echo "df32f4e575f5a195fc96fa9b68d8da20b16b6193beda1f8851a778c6802b0018  $patch" | sha256sum --check
+          if git apply --reverse --check "$patch"; then
+            echo "Runner heroes patch is already applied"
+          else
+            sha256sum --check <<'EXPECTED_BASE'
+          1fd547e56f99d39e6752acc6ca577af1cb2ee3ee7a5168a1b497587028a0b11a  components/ConnectSonicRunner.tsx
+          c86f6d97463e6febd24ba7cf333113204e2c65e6bb313841e3eb17f094c77d55  package.json
+          EXPECTED_BASE
+            git apply --check --index "$patch"
+            git apply --index "$patch"
+          fi
+          git diff --cached --check
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Commit only the verified PWA changes to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "feat(pwa): choose a runner hero before playing"
+          git push origin HEAD:refs/heads/main
