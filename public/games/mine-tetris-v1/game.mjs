@@ -20,7 +20,7 @@ for(const [id,p] of [...Object.entries(palette),['X',null]]){
  }
  rect('#ffffff3c',2,2,20,1);rect('#0008',2,21,20,1);cells.set(id,c);
 }
-let game=makeGame(),mode='ready',fall=0,last=0,particles=[],best=0;
+let game=makeGame(),mode='ready',fall=0,last=0,particles=[],best=0,drag=null;
 try{best=Math.max(0,Number(localStorage.getItem('mine-demo-best-1'))||0);}catch{}
 const overlay=$('#overlay'),pause=$('#pause'),start=$('#start');
 let previewId;
@@ -50,7 +50,7 @@ function paint(){
  for(const p of particles){ctx.globalAlpha=p.life/420;ctx.fillStyle=p.color;ctx.fillRect(p.x|0,p.y|0,p.size,p.size);}ctx.globalAlpha=1;
 }
 function setMode(m){
- mode=m;overlay.hidden=m==='playing';pause.disabled=m==='ready'||m==='over';pause.textContent=m==='paused'?'▶':'Ⅱ';pause.setAttribute('aria-label',m==='paused'?'Продолжить':'Пауза');
+ mode=m;drag=null;overlay.hidden=m==='playing';pause.disabled=m==='ready'||m==='over';pause.textContent=m==='paused'?'▶':'Ⅱ';pause.setAttribute('aria-label',m==='paused'?'Продолжить':'Пауза');
  if(m==='paused'){ $('#heading').textContent='Передышка';$('#subtitle').textContent='Фигуры подождут.';start.textContent='Продолжить';}
  if(m==='over'){ $('#heading').textContent='Шахта полна';$('#subtitle').textContent='Очки: '+game.score+'. Линии: '+game.lines+'.';start.textContent='Ещё раз';}
 }
@@ -65,8 +65,8 @@ function action(a){
  if(mode!=='playing')return;
  if(a==='left'||a==='right')game.move(a==='left'?-1:1,0);
  if(a==='rotate')game.rotate();
- if(a==='drop'){game.drop();fall=0;}
- if(a==='down'){game.step(true);fall=0;}
+ if(a==='drop'){drag=null;game.drop();fall=0;}
+ if(a==='down'){if(!game.step(true))drag=null;fall=0;}
  after();
 }
 function actStart(){
@@ -84,6 +84,31 @@ for(const button of document.querySelectorAll('[data-action]')){
   button.addEventListener('click',e=>{if(held&&e.detail!==0){e.stopImmediatePropagation();held=false;}},true);
  }
 }
+// Dragging the field moves only the current piece. Vertical gestures never drop it.
+board.addEventListener('pointerdown',e=>{
+ if(mode!=='playing'||!e.isPrimary||(e.pointerType!=='touch'&&e.pointerType!=='pen'))return;
+ const cell=board.getBoundingClientRect().width/W;
+ if(cell>0)drag={id:e.pointerId,x:e.clientX,y:e.clientY,anchor:e.clientX,cell,locked:false};
+});
+board.addEventListener('pointermove',e=>{
+ const d=drag;
+ if(!d||e.pointerId!==d.id||mode!=='playing')return;
+ if(!d.locked){
+  const x=Math.abs(e.clientX-d.x),y=Math.abs(e.clientY-d.y),slop=Math.min(7,d.cell*.45);
+  if(y>=slop&&y>=x){drag=null;return;}
+  if(x<slop||x<y*1.25)return;
+  d.locked=true;
+ }
+ let steps=Math.trunc((e.clientX-d.anchor)/d.cell);
+ const direction=Math.sign(steps);
+ if(!steps)return;
+ while(steps!==0){
+  if(!game.move(direction,0)){d.anchor=e.clientX;break;}
+  d.anchor+=direction*d.cell;steps-=direction;
+ }
+ paint();
+});
+for(const event of ['pointerup','pointercancel','lostpointercapture'])board.addEventListener(event,e=>{if(drag?.id===e.pointerId)drag=null;});
 document.addEventListener('keydown',e=>{
  if(e.altKey||e.ctrlKey||e.metaKey)return;
  const keys={ArrowLeft:'left',ArrowRight:'right',ArrowUp:'rotate',ArrowDown:'down',' ':'drop'};
@@ -96,7 +121,7 @@ function loop(now){
  const dt=Math.min(70,now-(last||now));last=now;
  if(mode==='playing'){
   fall+=dt;const delay=Math.max(165,780-Math.floor(game.lines/5)*65);
-  if(fall>=delay){fall-=delay;game.step();after();}
+  if(fall>=delay){fall-=delay;if(!game.step())drag=null;after();}
  }
  if(particles.length){particles=particles.filter(p=>p.life>dt);for(const p of particles){p.life-=dt;p.x+=p.vx*dt/1000;p.y+=p.vy*dt/1000;p.vy+=480*dt/1000;}paint();}
  requestAnimationFrame(loop);

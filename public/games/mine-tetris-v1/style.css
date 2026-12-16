@@ -14,7 +14,7 @@ button:active{background:#304d72;transform:translateY(1px)}button:focus-visible{
 small{display:block;color:#b8c5d9;font-size:11px}.stats strong{font-variant-numeric:tabular-nums;font-size:20px;line-height:1.15}
 .mine{position:relative;display:grid;place-items:center;isolation:isolate;border-radius:16px;overflow:hidden;padding:7px 0;background-color:#1d1b25;background-image:linear-gradient(90deg,#090b1499,transparent 42%,#0a0b1499),url(stone.svg);background-size:auto,80px 80px;border:1px solid #312936}
 .well{width:var(--board-w);aspect-ratio:1/2;position:relative;isolation:isolate;border:1px solid #5b486c;border-radius:7px;overflow:hidden;box-shadow:0 0 18px #070710;background:#0b0c16}
-#board{width:100%;height:100%;display:block;image-rendering:pixelated}
+#board{width:100%;height:100%;display:block;image-rendering:pixelated;touch-action:pan-y}
 .torch{position:absolute;width:clamp(21px,8vw,34px);height:auto;top:51%;filter:drop-shadow(0 0 10px #fd852b) drop-shadow(0 0 21px #e06336);z-index:-1}
 .torch.left{left:4%}.torch.right{right:4%}
 .preview{position:absolute;top:12px;right:max(3px,calc((100% - var(--board-w))/10 - 2px));width:clamp(43px,13vw,60px);text-align:center;padding:5px 0;border-radius:9px;box-shadow:0 3px 10px #0006;z-index:2}

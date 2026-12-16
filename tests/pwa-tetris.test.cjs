@@ -32,6 +32,34 @@ test('PWA can choose and play Tetris on a small touch screen, then return to Son
     await tetris.tap();
     const frame = page.frameLocator('iframe[title="Тетрис в шахте"]');
     await frame.getByRole('button', { name:'Играть', exact:true }).tap();
+    const surface=frame.locator('#board');
+    const box=await surface.boundingBox();
+    assert.ok(box);
+    const client=await page.context().newCDPSession(page);
+    const drag=async (dx,dy) => {
+      const touch=i=>[{x:box.x+box.width/2+dx*i/4,y:box.y+box.height/2+dy*i/4,id:1}];
+      await client.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:touch(0)});
+      for(let i=1;i<=4;i++)await client.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:touch(i)});
+      await client.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    };
+    const column=()=>surface.evaluate(canvas=>{
+      const p=canvas.getContext('2d').getImageData(0,0,240,480).data;
+      for(let x=0;x<10;x++)for(let y=0;y<20;y++){
+        const i=((y*24+12)*240+x*24+12)*4;
+        if(p[i]>43||p[i+1]>47)return x;
+      }
+      return -1;
+    });
+    const first=await column();
+    assert.ok(first>1);
+    await drag(box.width*.24,0);
+    assert.equal(await column(),first+2,'a swipe right follows the finger by two cells');
+    await drag(-box.width*.24,0);
+    assert.equal(await column(),first,'a swipe left returns the piece');
+    await drag(0,-50);
+    assert.equal(await column(),first,'a vertical swipe does not move sideways');
+    assert.equal(await frame.locator('#score').innerText(),'0','a vertical swipe does not hard drop');
+    await client.detach();
     const order = await frame.locator('.controls button').evaluateAll(buttons =>
       buttons.slice().sort((a,b) => a.getBoundingClientRect().left-b.getBoundingClientRect().left).map(b=>b.getAttribute('aria-label')));
     assert.deepEqual(order,['Влево','Вправо','Поворот','Сброс']);
