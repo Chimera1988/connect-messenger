@@ -405,7 +405,7 @@ export default function ConnectSonicRunner() {
       .connect-runner-picker p { margin:0 0 14px; color:var(--muted); font-size:13px; line-height:1.45; }
       .connect-runner-heroes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
       .connect-runner-hero { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:94px; min-width:0; padding:6px 2px; border-radius:17px; border:1px solid rgba(180,211,240,.25); background:rgba(70,102,144,.18); color:var(--text); font:inherit; font-size:clamp(11px,3.5vw,14px); font-weight:700; cursor:pointer; }
-      .connect-runner-hero canvas { display:block; width:clamp(56px,18vw,76px); max-width:100%; height:auto; }
+      .connect-runner-hero canvas { display:block; width:clamp(56px,18vw,76px); max-width:100%; height:auto; image-rendering:pixelated; }
       .connect-runner-hero[aria-pressed=true] { border-color:var(--hero-accent); background:color-mix(in srgb,var(--hero-accent) 24%,var(--bg)); box-shadow:inset 0 0 0 1px var(--hero-accent); }
       .connect-runner-screen button:focus-visible { outline:2px solid var(--text); outline-offset:2px; }
       .connect-runner-tip { margin:12px 5px 3px; color:var(--muted); text-align:center; font-size:12px; line-height:1.45; }

@@ -15,9 +15,9 @@ type Art = {
 };
 const ART: Record<HeroId, Art> = {
   sonic: {
-    color: '#1468ea', shade: '#0843a7', light: '#58b4ff', eyes: '#23885b',
-    head: 'M12 30Q12 25 14 22L5 19Q12 16 19 16L13 9Q22 9 28 12L27 5Q37 7 42 13Q49 14 53 24Q57 35 48 41Q44 45 34 44Q25 44 20 39L10 41L15 34L7 35Z',
-    detail: 'M18 22Q20 18 26 17M28 15Q33 12 38 14', shoe: '#df3648', trim: '#fff3d9', sole: '#fff6e8',
+    color: '#1468ea', shade: '#0843a7', light: '#18adf2', eyes: '#2093d9',
+    head: 'M13 28L6 27L3 25L8 21L15 18L20 16L24 15L23 10L18 6L18 3L29 3L38 6L46 13L50 12L55 7L57 7L56 20L54 22L57 28L56 36L52 41L46 45L33 44L28 42L19 47L12 49L13 44L17 39L9 40L6 39L7 34Z',
+    detail: 'M10 24L16 20L24 18M12 36L17 31L21 29M17 44L22 40L26 36', shoe: '#ec243e', trim: '#fff4da', sole: '#cdeeff',
   },
   tails: {
     color: '#fba437', shade: '#c76b23', light: '#ffce67', eyes: '#2381b4',
@@ -41,10 +41,13 @@ const ART: Record<HeroId, Art> = {
   },
 };
 
-const SIZE = 64;
-const INK = '#1c2041';
+// Paint on one shared low-resolution grid, then snap every pixel to the
+// character palette before the selector and the game scale it up.
+const GRID = 52;
+const ART_UNITS = 64;
+const INK = '#110b29';
 const WHITE = '#fff8ed';
-const SKIN = '#f6bc89';
+const SKIN = '#ffd17c';
 const cache = new Map<string, HTMLCanvasElement>();
 const paths = new Map<string, Path2D>();
 
@@ -56,18 +59,21 @@ function path(data: string): Path2D {
 
 function makeSprite(hero: HeroId, stride: number): HTMLCanvasElement {
   const sprite = document.createElement('canvas');
-  sprite.width = SIZE * 2; sprite.height = SIZE * 2;
-  const ctx = sprite.getContext('2d');
+  sprite.width = GRID; sprite.height = GRID;
+  const ctx = sprite.getContext('2d', { willReadFrequently: true });
   if (!ctx) return sprite;
-  ctx.scale(2, 2);
+  ctx.scale(GRID / ART_UNITS, GRID / ART_UNITS);
+  ctx.transform(.9, 0, 0, 1, 3, 0);
   const a = ART[hero];
   const bodyPaint = ctx.createLinearGradient(0, 10, 0, 48);
   bodyPaint.addColorStop(0, a.light);
-  bodyPaint.addColorStop(.31, a.color);
-  bodyPaint.addColorStop(.72, a.color);
+  bodyPaint.addColorStop(.16, a.light);
+  bodyPaint.addColorStop(.16, a.color);
+  bodyPaint.addColorStop(.78, a.color);
+  bodyPaint.addColorStop(.78, a.shade);
   bodyPaint.addColorStop(1, a.shade);
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
+  ctx.lineJoin = 'bevel';
+  ctx.lineCap = 'butt';
 
   const fill = (d: string, color: string | CanvasGradient, outline = 0) => {
     const p = path(d);
@@ -111,9 +117,17 @@ function makeSprite(hero: HeroId, stride: number): HTMLCanvasElement {
   }
   boot(35 + motion, stride === 1 ? 52 : 53, true);
 
-  fill(a.head, bodyPaint, 2);
+  // A low dark border and warm/cool shadow blocks keep the shape readable
+  // on both the navy character cards and the bright game scenery.
+  fill(a.head, bodyPaint, 2.6);
+  if (hero === 'sonic') {
+    fill('M26 10L33 10L37 15L33 20L26 21Z', a.shade, 1);
+    fill('M27 12L31 12L34 15L32 18L27 19Z', '#f0824b');
+    fill('M28 14L32 14L32 16L28 17Z', SKIN);
+    fill('M52 13L55 10L54 17L51 18Z', '#f0824b');
+  }
   if (hero === 'tails') fill(a.detail, '#ffd5b2');
-  else line(a.detail, hero === 'shadow' ? '#e44860' : hero === 'amy' ? '#d23c62' : a.shade, hero === 'amy' ? 3 : 2);
+  else line(a.detail, hero === 'shadow' ? '#e44860' : hero === 'amy' ? '#d23c62' : hero === 'sonic' ? a.light : a.shade, hero === 'amy' ? 3 : 2);
   if (hero === 'amy') {
     fill('M28 13Q34 12 39 17Q37 23 26 25L28 21L21 23Q24 15 28 13Z', a.light);
     line('M46 20Q50 22 52 27', '#a23270', 1.4);
@@ -123,20 +137,44 @@ function makeSprite(hero: HeroId, stride: number): HTMLCanvasElement {
   fill('M31 31Q30 24 33 21Q37 17 42 22Q46 26 45 33L33 35Z', WHITE, 1.2);
   oval(49.8, 27.1, 1.5, 3.25, a.eyes);
   oval(40.9, 28.1, 2.2, 4.1, a.eyes);
-  oval(41.55, 28.4, 1.05, 2.7, INK);
+  oval(41.6, 27.7, 1.5, 2.9, INK);
   oval(40.5, 26.4, .85, 1.05, '#fff');
   const muzzle = hero === 'tails'
     ? 'M27 33Q31 34 35 32Q39 30 45 32Q50 28 55 31Q61 34 56 39Q50 45 39 44L31 43L25 44L28 40L23 38Z'
     : 'M28 35Q32 31 38 33Q46 32 50 30Q57 29 59 34Q60 39 52 42Q41 47 31 42Q26 40 28 35Z';
   fill(muzzle, hero === 'tails' ? WHITE : SKIN, 1.2);
+  line('M31 40L35 42L46 42L52 40', hero === 'tails' ? '#9ecae9' : '#f0824b', 1.5);
   oval(55.8, 32.2, 3.2, 2, INK);
   line(hero === 'shadow' ? 'M39 38Q43 40 47 36' : 'M38 37Q41 41 46 37', '#66354b', 1.2);
   if (hero === 'amy') line('M31 24L28 22M30 27L27 26', '#713450', 1.1);
 
   const handX = hero === 'knuckles' ? 22 : 25;
-  oval(handX - motion * .35, 44, hero === 'knuckles' ? 6.4 : 4.8, 4.5, WHITE, true);
+  oval(47 + motion * .4, 48, 4.3, 4.1, WHITE, true);
+  line('M47 50L50 49', '#87b9dc', 1.4);
+  oval(handX - motion * .35, 46, hero === 'knuckles' ? 6.4 : 4.8, 4.5, WHITE, true);
+  line('M21 47L24 49L27 48', '#87b9dc', 1.6);
   if (hero === 'knuckles') fill('M17 44L14 41L19 41L20 40L22 43Z', WHITE, 1);
-  if (hero === 'amy' || hero === 'shadow') line('M27 42L28 45', '#efbe51', 1.5);
+  if (hero === 'amy' || hero === 'shadow') line('M27 43L28 46', '#efbe51', 1.5);
+  const palette = [...new Set([a.color, a.shade, a.light, a.eyes, a.shoe, a.trim, a.sole, INK, WHITE, SKIN,
+    '#fff', '#f0824b', '#87b9dc', '#9ecae9', '#66354b', '#e44860', '#d23c62', '#ffd5b2', '#e74374',
+    '#fff1df', '#ffb8b2', '#a23270', '#713450', '#efbe51'])]
+    .map(c => {
+      const hex = c.length === 4 ? [...c.slice(1)].map(n => n + n).join('') : c.slice(1);
+      const n = parseInt(hex, 16);
+      return [n >> 16, (n >> 8) & 255, n & 255] as const;
+    });
+  const image = ctx.getImageData(0, 0, GRID, GRID);
+  const px = image.data;
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] < 128) { px[i + 3] = 0; continue; }
+    let nearest = palette[0], distance = Infinity;
+    for (const rgb of palette) {
+      const d = (rgb[0] - px[i]) ** 2 + (rgb[1] - px[i + 1]) ** 2 + (rgb[2] - px[i + 2]) ** 2;
+      if (d < distance) { nearest = rgb; distance = d; }
+    }
+    px[i] = nearest[0]; px[i + 1] = nearest[1]; px[i + 2] = nearest[2]; px[i + 3] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
   return sprite;
 }
 
@@ -151,5 +189,8 @@ export function drawRunnerHero(
   const key = hero + ':' + stride;
   let sprite = cache.get(key);
   if (!sprite) { sprite = makeSprite(hero, stride); cache.set(key, sprite); }
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
   ctx.drawImage(sprite, Math.round(x), Math.round(y), size, size);
+  ctx.restore();
 }
