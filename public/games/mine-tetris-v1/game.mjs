@@ -1,7 +1,7 @@
 import {makeGame,SHAPES,W,H} from './engine.mjs';
 const $=s=>document.querySelector(s), board=$('#board'),ctx=board.getContext('2d'),nctx=$('#next').getContext('2d');
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
-const palette={I:['#555e6d','#78e7df','#3c8b96'],J:['#526178','#88aafa','#4b5cbe'],L:['#64554d','#ffe071','#c98e38'],O:['#756053','#f9bf53','#b97638'],S:['#62503b','#8bd45a','#3e9255'],T:['#5b5265','#d7a7ef','#8b56ae'],Z:['#604a53','#fb8a72','#bc414a']};
+const palette={I:['#555e6d','#78e7df','#3c8b96'],J:['#526178','#88aafa','#4b5cbe'],L:['#64554d','#ffe071','#c98e38'],O:['#69696f','#a8a8ae','#515157'],S:['#895933','#9bc950','#537c32'],T:['#5b5265','#d7a7ef','#8b56ae'],Z:['#604a53','#fb8a72','#bc414a']};
 const cells=new Map();
 for(const [id,p] of [...Object.entries(palette),['X',null]]){
  const c=document.createElement('canvas');c.width=c.height=24;const f=c.getContext('2d');
@@ -15,8 +15,19 @@ for(const [id,p] of [...Object.entries(palette),['X',null]]){
  }else{
   rect('#272734',1,1,22,22);rect(p[0],2,2,20,20);
   for(let i=0;i<18;i++){const x=2+(i*29+id.charCodeAt(0))%18,y=2+(i*13)%18;rect(i%2?'#ffffff1d':'#06041338',x,y,2+(i%4),2+(i%3));}
-  for(const [x,y] of [[5,5],[14,6],[9,12],[16,16],[4,17]]){rect(p[2],x,y,4,4);rect(p[1],x,y,3,2);rect('#ffffff60',x,y,1,1);}
-  if(id==='S'){rect('#42673d',2,2,20,4);rect('#83b44d',2,2,20,2);rect('#5f993c',5,5,3,2);rect('#5f993c',15,5,3,1);}
+  if(id==='S'){
+   const dirt=['#a86d42','#633f26','#b37d50','#774c2e','#9b6036'];
+   for(let i=0;i<30;i++)rect(dirt[i%dirt.length],2+(i*11)%18,8+(i*7)%12,2+i%2,2);
+   rect(p[2],2,2,20,5);rect('#76a841',2,2,20,4);
+   for(const [x,w,h] of [[3,2,3],[6,2,1],[9,3,2],[13,2,3],[17,2,1],[20,2,2]])rect(p[2],x,7,w,h);
+   for(const x of [3,8,14,18])rect(p[1],x,3,3,2);
+  }else if(id==='O'){
+   for(const [x,y,w] of [[3,5,6],[13,7,7],[7,12,6],[15,16,5],[3,18,4]]){
+    rect(p[2],x,y+2,w,2);rect('#89898f',x,y,w,2);rect(p[1],x,y,Math.ceil(w/2),1);
+   }
+  }else{
+   for(const [x,y] of [[5,5],[14,6],[9,12],[16,16],[4,17]]){rect(p[2],x,y,4,4);rect(p[1],x,y,3,2);rect('#ffffff60',x,y,1,1);}
+  }
  }
  rect('#ffffff3c',2,2,20,1);rect('#0008',2,21,20,1);cells.set(id,c);
 }
