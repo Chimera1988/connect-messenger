@@ -1,0 +1,62 @@
+name: Connect PWA | Restore original five-hero visuals
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-runner-first-visuals-main.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: connect-runner-first-visuals-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+  CI: 'true'
+jobs:
+  verify-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium
+      - run: node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath())"
+      - name: Restore exact verified runner files
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous=63485282bfd2b6d3b8ae6ef4f0263e0714f58813
+          paths=( components/ConnectSonicRunner.tsx components/runner-heroes.ts tests/sonic-runner-heroes.test.cjs )
+          if git diff --quiet "$previous" -- "${paths[@]}"; then
+            echo "The previous runner visuals are already restored"
+          else
+            sha256sum --check <<'EXPECTED_BASE'
+          e065fc7bec2a54c2257c78ebaeee5defdebf23199b149d82d2780c3b55109f76  components/ConnectSonicRunner.tsx
+          e402c3b447f028676e8151c123aa08efc9be83281cd4bbe15c7aa6c9bf0a48ef  components/runner-heroes.ts
+          f6f499e5db26590136261efa0800c928a00d2af10206e6b7cc6ed9149a261046  tests/sonic-runner-heroes.test.cjs
+          EXPECTED_BASE
+            git restore --source="$previous" --staged --worktree -- "${paths[@]}"
+          fi
+          git diff --cached --check
+          git diff --exit-code "$previous" -- "${paths[@]}"
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Commit only the verified PWA changes to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "revert(pwa): restore the original five runner sprites"
+          git push origin HEAD:refs/heads/main
