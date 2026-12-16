@@ -49,24 +49,30 @@ if (require.main === module) test('PWA settings → choose any hero → play →
       const pixels = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
       const palette = new Set();
       let hardEdges = true;
+      let left = c.width, right = -1, top = c.height, bottom = -1;
       for (let i = 0; i < pixels.length; i += 4) {
         const a = pixels[i + 3];
         if (a !== 0 && a !== 255) hardEdges = false;
-        if (a) palette.add(pixels[i] * 65536 + pixels[i + 1] * 256 + pixels[i + 2]);
+        if (a) {
+          palette.add(pixels[i] * 65536 + pixels[i + 1] * 256 + pixels[i + 2]);
+          const x = (i / 4) % c.width, y = Math.floor(i / 4 / c.width);
+          left = Math.min(left, x); right = Math.max(right, x);
+          top = Math.min(top, y); bottom = Math.max(bottom, y);
+        }
       }
       return { sprite: c.toDataURL(), width: c.getBoundingClientRect().width, resolution: c.width,
         fits: c.getBoundingClientRect().right <= c.parentElement.getBoundingClientRect().right,
-        hardEdges, colors: palette.size };
+        hardEdges, colors: palette.size, palette: [...palette], left, right, top, bottom };
     }));
     assert.ok(cards.every(card => card.hardEdges && card.colors >= 8 && card.colors <= 32), 'each portrait uses hard transparent pixels and a limited palette');
     assert.ok(cards.every(card => card.width >= 56 && card.resolution >= 80 && card.fits), 'portraits are legible, high-resolution and stay inside their cards at 320px');
+    assert.ok(cards.every(card => card.bottom === 73 && card.top <= 6 &&
+      Math.abs(card.left + card.right - 79) <= 2), 'the supplied full-body poses are centered and share a baseline: ' + JSON.stringify(cards.map(({left,right,top,bottom})=>[left,right,top,bottom])));
+    assert.ok(cards[1].right - cards[1].left > cards[0].right - cards[0].left + 12,
+      'Tails has the much wider two-tail silhouette from the supplied sheet');
     const portraits = new Set(cards.map(card => card.sprite));
     assert.equal(portraits.size, 5, 'each hero must have a distinct pixel sprite');
-    const colors = {
-      'Соник': [20, 104, 234], 'Тейлз': [251, 164, 55], 'Наклз': [235, 64, 84],
-      'Шедоу': [51, 52, 75], 'Эми Роуз': [243, 120, 185],
-    };
-    for (const name of ['Соник', 'Тейлз', 'Наклз', 'Шедоу', 'Эми Роуз']) {
+    for (const [index, name] of ['Соник', 'Тейлз', 'Наклз', 'Шедоу', 'Эми Роуз'].entries()) {
       const choice = page.getByRole('button', { name, exact: true });
       await choice.tap();
       assert.equal(await choice.getAttribute('aria-pressed'), 'true');
@@ -81,11 +87,20 @@ if (require.main === module) test('PWA settings → choose any hero → play →
         const scale = Math.min(window.devicePixelRatio || 1, 2);
         const ground = c.height - 59 * scale;
         const pixels = c.getContext('2d').getImageData(57 * scale, ground - 58 * scale, 54 * scale, 58 * scale).data;
+        const actual = new Set();
         for (let i = 0; i < pixels.length; i += 4) {
-          if (pixels[i + 3] === 255 && expected.every((channel, j) => Math.abs(channel - pixels[i + j]) < 22)) return true;
+          if (pixels[i + 3] === 255) actual.add(pixels[i] * 65536 + pixels[i + 1] * 256 + pixels[i + 2]);
         }
-        return false;
-      }, colors[name], { timeout: 3500 });
+        // The ready screen darkens the canvas; compare the actual game pixels
+        // with colors from the selected portrait after that same tint.
+        const tint = channel => (channel * 238) / 255;
+        const matches = expected.filter(color => [...actual].some(pixel =>
+          Math.abs((pixel >> 16) - (tint(color >> 16) + 9 / 15)) <= 2 &&
+          Math.abs(((pixel >> 8) & 255) - (tint((color >> 8) & 255) + 32 / 15)) <= 2 &&
+          Math.abs((pixel & 255) - (tint(color & 255) + 56 / 15)) <= 2
+        ));
+        return matches.length >= 12;
+      }, cards[index].palette, { timeout: 3500 });
       await page.getByRole('button', { name: /Начать/ }).tap();
       await page.getByRole('button', { name: /Прыжок/ }).waitFor();
       await canvas.tap();

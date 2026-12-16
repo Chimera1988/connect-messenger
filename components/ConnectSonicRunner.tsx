@@ -6,7 +6,7 @@ import { drawRunnerHero, HEROES, type HeroId } from './runner-heroes';
 
 /**
  * A self-contained retro Sonic-themed jump runner for Connect.
- * No network calls, audio permissions, microphone access, external art or libraries.
+ * No network calls, audio permissions, microphone access, or runtime asset fetches.
  * We attach only the settings shortcut and the game screen; messaging stays untouched.
  */
 
