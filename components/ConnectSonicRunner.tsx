@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { drawGuestHero, HEROES, type HeroId } from './runner-heroes';
 
 /**
  * A self-contained retro Sonic-themed jump runner for Connect.
@@ -86,6 +87,22 @@ function sonic(ctx: CanvasRenderingContext2D, x: number, ground: number, jumpOff
   ctx.restore();
 }
 
+function drawHero(ctx: CanvasRenderingContext2D, hero: HeroId, x: number, ground: number, offset: number, tick: number) {
+  if (hero === 'sonic') sonic(ctx, x, ground, offset, tick);
+  else drawGuestHero(ctx, hero, x, ground, offset, tick);
+}
+
+function HeroPortrait({ hero }: { hero: HeroId }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const ctx = ref.current?.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 64, 64);
+    drawHero(ctx, hero, 7, 60, 0, 0);
+  }, [hero]);
+  return <canvas ref={ref} width={64} height={64} aria-hidden="true" />;
+}
+
 // Low Buzz Bombers must be jumped; high ones are safe to run underneath.
 // A tiny hover movement is shared by drawing and collision detection.
 function enemyAltitude(enemy: Enemy, seconds: number): number {
@@ -162,7 +179,7 @@ function ringSprite(ctx: CanvasRenderingContext2D, x: number, y: number, time: n
   ctx.restore();
 }
 
-function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, game: Game, mode: Mode) {
+function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, game: Game, mode: Mode, hero: HeroId) {
   const ground = h - 59;
   const dt = game.elapsed;
   // Retro Green-Hill-like world, original canvas geometry and pixel sprites.
@@ -204,7 +221,7 @@ function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, game: Ga
   // Sprite shadow changes with jump height.
   const shadowOffset = Math.abs(game.jumpOffset);
   rounded(ctx, PLAYER_X + 13 - Math.min(shadowOffset * .12, 8), ground + 1, 30 + Math.min(shadowOffset * .2, 16), 3, 1, '#182c3155');
-  sonic(ctx, PLAYER_X, ground, game.jumpOffset, game.elapsed);
+  drawHero(ctx, hero, PLAYER_X, ground, game.jumpOffset, game.elapsed);
   if (mode !== 'running' && mode !== 'over') {
     ctx.fillStyle = '#09203811'; ctx.fillRect(0, 0, w, h);
   }
@@ -214,6 +231,9 @@ export default function ConnectSonicRunner() {
   const [menu, setMenu] = useState<Element | null>(null);
   const [main, setMain] = useState<Element | null>(null);
   const [open, setOpen] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [hero, setHero] = useState<HeroId>('sonic');
+  const selectedHero = HEROES.find(option => option.id === hero) ?? HEROES[0];
   const [mode, setMode] = useState<Mode>('ready');
   const [score, setScore] = useState(0);
   const [rings, setRings] = useState(0);
@@ -275,13 +295,20 @@ export default function ConnectSonicRunner() {
     } catch { bestRef.current = 0; setBest(0); }
     game.current = newGame();
     modeRef.current = 'ready'; setMode('ready'); setScore(0); setRings(0);
-    setOpen(true);
+    setPlaying(false); setOpen(true);
   };
 
   const closeGame = () => { setOpen(false); modeRef.current = 'ready'; };
+  const showPicker = () => {
+    modeRef.current = 'ready';
+    setMode('ready');
+    game.current = newGame();
+    setScore(0); setRings(0);
+    setPlaying(false);
+  };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !playing || !main) return;
     const el = canvas.current;
     if (!el) return;
     const ctx = el.getContext('2d');
@@ -362,7 +389,7 @@ export default function ConnectSonicRunner() {
           hudAt.current = time; setScore(g.score); setRings(g.ringsCollected);
         }
       }
-      drawScene(gameContext, width, height, g, modeRef.current);
+      drawScene(gameContext, width, height, g, modeRef.current, hero);
       request = requestAnimationFrame(step);
     }
     request = requestAnimationFrame(step);
@@ -371,7 +398,7 @@ export default function ConnectSonicRunner() {
       window.removeEventListener('resize', resize);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open, finish, jump]);
+  }, [open, playing, main, hero, finish, jump]);
 
   return <>
     <style>{`
@@ -414,6 +441,14 @@ export default function ConnectSonicRunner() {
       .connect-runner-actions { margin-top:13px; display:flex; gap:9px; }
       .connect-runner-actions button { border:1px solid rgba(190,218,255,.16); color:var(--text); border-radius:15px; padding:12px 13px; flex:1; min-height:46px; background:rgba(39,63,82,.56); font-size:14px; font-weight:700; }
       .connect-runner-actions button.primary { background:var(--accent); color:#fff; border-color:transparent; }
+      .connect-runner-picker { width:min(100%,520px); margin:0 auto; padding:6px; }
+      .connect-runner-picker h3 { margin:2px 0 5px; font-size:clamp(22px,6vw,30px); }
+      .connect-runner-picker p { margin:0 0 14px; color:var(--muted); font-size:13px; line-height:1.45; }
+      .connect-runner-heroes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+      .connect-runner-hero { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:94px; min-width:0; padding:6px 2px; border-radius:17px; border:1px solid rgba(180,211,240,.25); background:rgba(70,102,144,.18); color:var(--text); font:inherit; font-size:clamp(11px,3.5vw,14px); font-weight:700; cursor:pointer; }
+      .connect-runner-hero canvas { display:block; width:clamp(46px,16vw,64px); height:auto; image-rendering:pixelated; }
+      .connect-runner-hero[aria-pressed=true] { border-color:var(--hero-accent); background:color-mix(in srgb,var(--hero-accent) 24%,var(--bg)); box-shadow:inset 0 0 0 1px var(--hero-accent); }
+      .connect-runner-screen button:focus-visible { outline:2px solid var(--text); outline-offset:2px; }
       .connect-runner-tip { margin:12px 5px 3px; color:var(--muted); text-align:center; font-size:12px; line-height:1.45; }
       @media (max-height:700px) { .connect-runner-frame canvas { height:clamp(235px,40dvh,310px); } .connect-runner-subtitle { margin-bottom:8px; } }
       @media (prefers-reduced-motion:reduce) { .connect-runner-actions button { transition:none; } }
@@ -421,27 +456,43 @@ export default function ConnectSonicRunner() {
     {menu && createPortal(<div className="connect-runner-settings-item">
       <button type="button" className="settings-menu-row" onClick={openGame}>
         <span className="setting-icon" aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M6 8.5h12a3.5 3.5 0 0 1 3.3 2.4l1.2 5a2.5 2.5 0 0 1-4 2.7l-3.2-2.6H8.7l-3.2 2.6a2.5 2.5 0 0 1-4-2.7l1.2-5A3.5 3.5 0 0 1 6 8.5Z"/><path d="M7.5 11.5v4m-2-2h4"/><circle cx="16" cy="12" r=".75" fill="currentColor" stroke="none"/><circle cx="18.5" cy="14.5" r=".75" fill="currentColor" stroke="none"/></svg></span>
-        <span><strong>Если скучно</strong><small>Соник: прыжки, роботы и кольца</small></span>
+        <span><strong>Если скучно</strong><small>Прыжки, роботы и кольца</small></span>
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
       </button>
     </div>, menu)}
-    {open && main && createPortal(<section className="connect-runner-screen" aria-label="Мини-игра Соник">
+    {open && main && createPortal(<section key={playing ? 'game' : 'picker'} className="connect-runner-screen" aria-label="Мини-игра «Если скучно»">
       <header className="connect-runner-head"><h2>Если скучно 🎮</h2><button type="button" onClick={closeGame}>Закрыть</button></header>
-      <p className="connect-runner-subtitle">Пиксельный Соник против роботов доктора Эггмана</p>
+      {!playing ? <div className="connect-runner-picker">
+        <h3>Выбери героя</h3>
+        <p>Пять героев против роботов доктора Эггмана. У всех одинаковые правила, а рекорд общий.</p>
+        <div className="connect-runner-heroes" role="group" aria-label="Герои">
+          {HEROES.map(option => <button key={option.id} type="button" className="connect-runner-hero"
+            aria-pressed={option.id === hero} style={{ '--hero-accent': option.accent } as React.CSSProperties}
+            onClick={() => setHero(option.id)}>
+            <HeroPortrait hero={option.id} />
+            <span>{option.name}</span>
+          </button>)}
+        </div>
+        <div className="connect-runner-actions">
+          <button type="button" className="primary" onClick={() => setPlaying(true)}>▶ Играть</button>
+        </div>
+      </div> : <>
+      <p className="connect-runner-subtitle">Герой: {selectedHero.name} · Против роботов доктора Эггмана</p>
       <div className="connect-runner-points" aria-live="off">
         <span><strong>{score}</strong><small>Очки</small></span>
         <span><strong>{rings} ◉</strong><small>Кольца</small></span>
         <span><strong>{best}</strong><small>Рекорд</small></span>
       </div>
       <div className="connect-runner-frame">
-        <canvas ref={canvas} onPointerDown={() => jump()} aria-label="Игровое поле. Нажмите, чтобы прыгнуть."/>
+        <canvas ref={canvas} onPointerDown={() => jump()} aria-label={`Игровое поле: ${selectedHero.name}. Нажмите, чтобы прыгнуть.`}/>
         {mode !== 'running' && <div className="connect-runner-message"><strong>{mode === 'over' ? 'Игра окончена!' : 'Готов к забегу?'}</strong><p>{mode === 'over' ? `Счёт: ${score}. Ещё одну попытку?` : 'Перепрыгивай наземных и низких роботов. Под высоко летящими Базз Бомберами пробегай снизу! Собирай кольца.'}</p></div>}
       </div>
       <div className="connect-runner-actions">
         <button type="button" className="primary" onClick={mode === 'running' ? jump : start}>{mode === 'running' ? '↑ Прыжок' : mode === 'over' ? '↻ Ещё раз' : '▶ Начать'}</button>
-        <button type="button" onClick={closeGame}>Вернуться</button>
+        <button type="button" onClick={showPicker}>Сменить героя</button>
       </div>
       <p className="connect-runner-tip">Наземных и низких роботов перепрыгивай, а под высокими пролети… точнее, пробеги! На iPhone — касание, на компьютере — пробел или ↑. Рекорд сохраняется.</p>
+      </>}
     </section>, main)}
   </>;
 }
