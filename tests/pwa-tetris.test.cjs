@@ -100,3 +100,44 @@ test('Tetris has one single-cell TNT per bag and completed lines disappear', asy
   assert.equal(g.lines,1);assert.equal(g.score,138);assert.equal(g.cleared[0].tiles[0],'X');
   assert.ok(g.board.every(r=>!r.some(Boolean)));
 });
+
+test('Tetris fullscreen gives the dock space to the same running game', { timeout: 20000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CONNECT_CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 760 }, hasTouch: true, isMobile: true });
+    const withDock = runnerFixture().replace('</style>', '.connect-app{height:100dvh;display:flex;flex-direction:column}.main-view{height:auto;flex:1;min-height:0}.bottom-nav{height:72px}</style>')
+      .replace('</div></div><div id="mount">', '</div><nav class="bottom-nav" aria-label="Основная навигация">Настройки</nav></div><div id="mount">');
+    await page.route('http://runner.test/**', route => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/') return route.fulfill({ contentType: types['index.html'], body: withDock });
+      const name = pathname.replace('/games/mine-tetris-v1/', '');
+      if (!types[name]) return route.fulfill({ status:404 });
+      return route.fulfill({ contentType: types[name], body: fs.readFileSync(path.join(dir,name)) });
+    });
+    await page.goto('http://runner.test/');
+    await page.getByRole('button', { name: /Если скучно/ }).tap();
+    await page.getByRole('button', { name: /^Тетрис в шахте/ }).tap();
+    const dock = page.getByRole('navigation', { name:'Основная навигация' });
+    assert.equal(await dock.isVisible(), true);
+    const frame = page.frameLocator('iframe[title="Тетрис в шахте"]');
+    await frame.getByRole('button', { name:'Играть', exact:true }).tap();
+    const drop = frame.getByRole('button', {name:'Сброс',exact:true});
+    await drop.tap();
+    const score = await frame.locator('#score').innerText();
+    assert.ok(Number(score)>0);
+    const before = await frame.locator('#board').boundingBox();
+    assert.equal(await page.getByRole('button',{name:'На весь экран',exact:true}).isVisible(), true, 'Tetris has a separate fullscreen button');
+    await page.getByRole('button',{name:'На весь экран',exact:true}).tap();
+    assert.equal(await dock.isVisible(), false);
+    assert.ok((await frame.locator('#board').boundingBox()).height > before.height);
+    assert.equal(await frame.locator('#score').innerText(),score);
+    assert.ok(await drop.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+    await drop.tap();
+    const newScore = await frame.locator('#score').innerText();
+    assert.ok(Number(newScore)>Number(score));
+    await page.getByRole('button',{name:'Выйти из полноэкранного режима',exact:true}).tap();
+    assert.equal(await dock.isVisible(), true);
+    assert.equal(await frame.locator('#score').innerText(),newScore);
+    assert.equal((await frame.locator('#board').boundingBox()).height, before.height);
+  } finally { await browser.close(); }
+});

@@ -308,6 +308,7 @@ export default function ConnectSonicRunner() {
   const [open, setOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [screen, setScreen] = useState<'games' | 'sonic' | 'tetris'>('games');
+  const [tetrisFullscreen, setTetrisFullscreen] = useState(false);
   const [hero, setHero] = useState<HeroId>('sonic');
   const selectedHero = HEROES.find(option => option.id === hero) ?? HEROES[0];
   const [mode, setMode] = useState<Mode>('ready');
@@ -372,6 +373,7 @@ export default function ConnectSonicRunner() {
     game.current = newGame();
     modeRef.current = 'ready'; setMode('ready'); setScore(0); setRings(0);
     setPlaying(false);
+    setTetrisFullscreen(false);
     setScreen(window.ConnectAndroid || window.ConnectNative ? 'sonic' : 'games');
     setOpen(true);
   };
@@ -515,6 +517,13 @@ export default function ConnectSonicRunner() {
       .connect-app .connect-minigames-tetris { padding:5px 4px 2px; overflow:hidden; }
       .connect-minigames-tetris .connect-runner-head { margin:0 6px 4px; }
       .connect-minigames-tetris .connect-runner-head h2 { font-size:clamp(18px,4.7vw,22px); }
+      .connect-app:has(> .main-view > .connect-tetris-fullscreen) > .bottom-nav { display:none; }
+      .connect-app .connect-tetris-fullscreen { padding-bottom:max(2px,env(safe-area-inset-bottom)); }
+      .connect-tetris-fullscreen .connect-minigames-return > button:not(.connect-tetris-expand) { display:none; }
+      .connect-minigames-tetris .connect-minigames-return > button { padding-inline:clamp(7px,2.4vw,14px); }
+      .connect-minigames-tetris .connect-minigames-return > .connect-tetris-expand {
+        width:44px; height:44px; padding:0; display:grid; place-items:center;
+      }
       .connect-minigames-frame { display:block; width:100%; min-height:0; flex:1 1 0; border:0; border-radius:13px; background:#0b111b; }
       .connect-runner-head h2 { margin:0; font-size:clamp(23px,5.4vw,29px); font-weight:760; }
       .connect-runner-head button { border:1px solid rgba(180,211,240,.19); background:rgba(63,88,114,.17); color:var(--text); padding:9px 14px; border-radius:14px; font-weight:600; font-size:13px; }
@@ -551,8 +560,17 @@ export default function ConnectSonicRunner() {
       </button>
     </div>, menu)}
     {open && main && createPortal(<section key={screen === 'sonic' && playing ? 'run' : screen}
-      className={'connect-runner-screen connect-minigames-root' + (screen === 'tetris' ? ' connect-minigames-tetris' : '')} aria-label="Мини-игры «Если скучно»">
+      className={'connect-runner-screen connect-minigames-root' + (screen === 'tetris' ? ' connect-minigames-tetris' + (tetrisFullscreen ? ' connect-tetris-fullscreen' : '') : '')} aria-label="Мини-игры «Если скучно»">
       <header className="connect-runner-head"><h2>{screen === 'tetris' ? 'Если скучно' : 'Если скучно 🎮'}</h2><div className="connect-minigames-return">
+        {screen === 'tetris' && <button type="button" className="connect-tetris-expand"
+          aria-label={tetrisFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}
+          title={tetrisFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}
+          onClick={() => setTetrisFullscreen(active => !active)}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d={tetrisFullscreen ? 'M3 9h6V3m12 6h-6V3M3 15h6v6m12-6h-6v6' : 'M3 9V3h6m12 6V3h-6M3 15v6h6m12-6v6h-6'} />
+          </svg>
+        </button>}
         {screen !== 'games' && !window.ConnectAndroid && !window.ConnectNative && <button type="button" onClick={showGames}>К играм</button>}
         <button type="button" onClick={closeGame}>Закрыть</button>
       </div></header>

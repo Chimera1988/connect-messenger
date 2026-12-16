@@ -29,9 +29,10 @@ small{display:block;color:#b8c5d9;font-size:11px}.stats strong{font-variant-nume
 .controls button{height:clamp(48px,8svh,64px);border-radius:13px;display:grid;place-content:center;line-height:1.05;gap:3px;box-shadow:0 3px 8px #0004}
 .controls b{font-size:25px;font-weight:700}.controls span{font-size:10px;color:#bccce3}.hint{text-align:center;color:#a6b0c3;font-size:11px;margin:8px 0 0}
 @media(min-width:650px){main{padding-top:18px}}
-/* Fit the game into the Connect screen, above the messenger's dock. */
-:root{--board-w:min(67vw, 260px, max(98px,calc((100svh - 214px) / 2)))}
+/* Leave room for the stats and all four controls at either iframe height. */
+:root{--board-w:min(67vw, 260px, max(98px,calc((100svh - 244px) / 2)))}
 @media(max-height:570px){
+ :root{--board-w:min(67vw, 260px, max(78px,calc((100svh - 202px) / 2)))}
  main{padding-block:5px}
  header{height:48px}
  .stats{height:42px;margin:6px 0;padding:4px}
