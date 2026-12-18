@@ -71,6 +71,13 @@ test('real touch drags only the active glass and switches one tab only when rele
       return q;
     };
     await align('Чаты');
+    const roundedEnds = el => {
+      const css = getComputedStyle(el), halfHeight = el.getBoundingClientRect().height/2;
+      return [css.borderTopLeftRadius, css.borderTopRightRadius,
+        css.borderBottomLeftRadius, css.borderBottomRightRadius]
+        .every(value => parseFloat(value) >= halfHeight);
+    };
+    assert.equal(await dock.evaluate(roundedEnds),true,'outer PWA dock end caps match the pill-shaped slider');
     const selected = page.getByRole('button',{name:'Чаты'});
     const paint = el => {
       const s=getComputedStyle(el);
@@ -80,6 +87,7 @@ test('real touch drags only the active glass and switches one tab only when rele
       'only the moving glass paints a highlight; the active button has no second tile');
     await dock.evaluate(el => el.parentElement.removeAttribute('data-connect-pwa-list-parity'));
     assert.notEqual((await selected.evaluate(paint))[0],'none','non-PWA still has its own selected button');
+    assert.equal(await dock.evaluate(roundedEnds),false,'non-PWA dock keeps its original corners');
     await dock.evaluate(el => el.parentElement.setAttribute('data-connect-pwa-list-parity','true'));
     await align('Чаты');
     await slide('Чаты','Звонки');
