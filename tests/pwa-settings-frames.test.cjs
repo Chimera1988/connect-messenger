@@ -1,0 +1,57 @@
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const test = require('node:test');
+const {chromium} = require('playwright-core');
+const read = path => readFileSync(join(__dirname,'..',path),'utf8');
+
+test('PWA settings shortcuts and internal panels share the dock shape without changing native or game controls', async () => {
+  const css = [...read('app/layout.tsx').matchAll(/import '\.\/(.+\.css)';/g)]
+    .map(([,name])=>read('app/'+name)).join('\n');
+  const games = read('components/ConnectSonicRunner.tsx').match(/<style>\{\x60([\s\S]*?)\x60\}<\/style>/)?.[1];
+  assert.ok(games,'include the shortcut portal’s actual late-loading styles');
+  const html = `<div class="main-view">
+    <header class="simple-header"><button class="icon-btn">Назад</button></header>
+    <div class="settings-content">
+      <div class="settings-menu"><div class="connect-runner-settings-item"><button class="settings-menu-row">Если скучно</button></div></div>
+      <button class="logout-button">Выйти из аккаунта</button>
+      <div class="settings-group data-settings"><button class="settings-action">Экспорт</button>
+        <div class="connect-cache-row"><button>Очистить кеш</button></div>
+        <div class="connect-notifications"><select><option>Звук</option></select><button>Подключить</button></div>
+      </div>
+      <div class="theme-buttons"><button>Тёмная</button></div>
+      <button class="connect-theme-choice"><span class="connect-theme-thumbnail"></span>Волны</button>
+      <section class="connect-admin-usage"><div class="connect-usage-summary">Итого</div><div class="connect-usage-panel">
+        <div class="connect-usage-toolbar"><button>Обновить</button></div><div class="connect-usage-limit"><select><option>1 ГБ</option></select></div>
+      </div></section>
+    </div>
+    <section class="connect-minigames-root"><header class="connect-runner-head"><div class="connect-minigames-return"><button>К играм</button></div></header>
+      <div class="connect-minigames-list"><button class="connect-minigames-card">Соник</button></div>
+      <div class="connect-runner-actions"><button>Играть</button></div>
+    </section>
+  </div>`;
+  const browser = await chromium.launch({executablePath:process.env.CONNECT_CHROMIUM_PATH||undefined,args:['--no-sandbox']});
+  try {
+    for(const [width,theme] of [[320,'dark'],[390,'light']]) {
+      const page = await browser.newPage({viewport:{width,height:820},hasTouch:true,isMobile:true});
+      await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}\n${games}</style>
+        <main class="connect-app ${theme}" data-connect-pwa-list-parity="true" style="--accent:#198f78">${html}</main>
+        <div class="connect-settings-invite" style="border-radius:var(--connect-invite-frame-radius,18px)"><button style="border-radius:var(--connect-invite-control-radius,10px)">Закрыть</button></div>`);
+      const radius = selector=>page.locator(selector).evaluate(el=>parseFloat(getComputedStyle(el).borderTopLeftRadius));
+      for(const selector of ['.connect-runner-settings-item','.logout-button','.simple-header .icon-btn','.settings-action',
+        '.connect-cache-row button','.connect-notifications select','.connect-notifications button','.theme-buttons button',
+        '.connect-usage-toolbar button','.connect-usage-limit select','.connect-minigames-return button','.connect-settings-invite button'])
+        assert.equal(await radius(selector),999,selector);
+      for(const selector of ['.settings-group.data-settings','.connect-usage-summary','.connect-usage-panel','.connect-minigames-card','.connect-settings-invite'])
+        assert.equal(await radius(selector),32,selector);
+      assert.equal(await radius('.connect-theme-choice'),24);
+      assert.equal(await radius('.connect-runner-actions button'),15);
+      await page.locator('.connect-app').evaluate(el=>el.removeAttribute('data-connect-pwa-list-parity'));
+      assert.equal(await radius('.connect-runner-settings-item'),22);
+      assert.equal(await radius('.logout-button'),18);
+      assert.equal(await radius('.connect-settings-invite'),18);
+      assert.equal(await radius('.connect-minigames-card'),17);
+      await page.close();
+    }
+  } finally {await browser.close();}
+});

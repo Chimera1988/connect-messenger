@@ -2621,6 +2621,7 @@
 /* PWA primary tabs: dock-like endcaps, keeping adjoining rows joined. */
 .connect-app[data-connect-pwa-list-parity="true"] {
   --connect-pwa-frame-radius:32px;
+  --connect-pwa-pill-radius:999px;
 }
 .connect-app[data-connect-pwa-list-parity="true"] .main-view > .search-field,
 .connect-app[data-connect-pwa-list-parity="true"] .settings-content > .settings-profile {
@@ -2638,6 +2639,34 @@
 }
 .connect-app[data-connect-pwa-list-parity="true"] .chat-rows .dialog-entry > .dialog-row {
   border-radius:inherit;
+}
+
+/* PWA settings: round controls without changing groups, colors or game playfields. */
+.connect-app[data-connect-pwa-list-parity="true"] .settings-content :is(
+  .logout-button, .settings-action, .theme-buttons button, .connect-cache-row button,
+  .connect-notifications button, .connect-notifications select,
+  .connect-usage-toolbar button, .connect-usage-limit select, .connect-usage-dashboard-link
+),
+.connect-app[data-connect-pwa-list-parity="true"] .simple-header:has(+ .settings-content) > .icon-btn,
+.connect-app[data-connect-pwa-list-parity="true"] .connect-minigames-root .connect-minigames-return > button {
+  border-radius:var(--connect-pwa-pill-radius);
+}
+.connect-app[data-connect-pwa-list-parity="true"] .settings-content :is(
+  .settings-group:not(.settings-menu), .connect-usage-summary, .connect-usage-panel
+),
+.connect-app[data-connect-pwa-list-parity="true"] .connect-minigames-list .connect-minigames-card {
+  border-radius:var(--connect-pwa-frame-radius);
+}
+.connect-app[data-connect-pwa-list-parity="true"] .settings-content :is(.connect-theme-choice, .connect-usage-totals > div) {
+  border-radius:24px;
+}
+.connect-app[data-connect-pwa-list-parity="true"] .settings-content .connect-theme-thumbnail {
+  border-radius:19px;
+}
+/* Admin invitation dialogs are siblings of the app shell; logged-out registration stays unchanged. */
+body:has(.connect-app[data-connect-pwa-list-parity="true"]) .connect-settings-invite {
+  --connect-invite-frame-radius:32px;
+  --connect-invite-control-radius:999px;
 }
 
 /* CONNECT_PWA_DOCK_MOTION_NESTED_GESTURES_V1_20261114
