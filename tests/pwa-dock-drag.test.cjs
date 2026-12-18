@@ -1,0 +1,114 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const test = require('node:test');
+const ts = require('typescript');
+const { chromium } = require('playwright-core');
+const source = path => readFileSync(join(__dirname,'..',path),'utf8');
+
+test('only the PWA binds direct dock dragging', () => {
+  const page = source('app/page.tsx');
+  assert.match(page, /if\s*\(!dock\s*\|\|\s*isNativeMediaRuntime\(\)\)\s*return;/);
+  assert.match(page, /return enablePwaDockDrag\(dock\)/);
+  assert.match(page, /<nav[^>]*ref=\{bindPwaDockDrag\}[^>]*className="bottom-nav"/);
+});
+
+test('real touch drags only the active glass and switches one tab only when released', async () => {
+  const compiled = ts.transpileModule(source('lib/pwa-dock-drag.ts'), {
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}
+  }).outputText;
+  const css = source('app/globals.css') + source('app/liquid-glass.css');
+  const hub = source('components/ConnectCallsHub.tsx');
+  const start = hub.indexOf('.connect-app .bottom-nav>.connect-calls-tab {');
+  const end = hub.indexOf('.connect-app .bottom-nav>.connect-calls-tab svg');
+  const browser = await chromium.launch({executablePath:process.env.CONNECT_CHROMIUM_PATH||undefined,args:['--no-sandbox']});
+  try {
+    const page = await browser.newPage({viewport:{width:390,height:760},isMobile:true,hasTouch:true});
+    await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1">
+      <style>${css}${hub.slice(start,end)}</style>
+      <div class="connect-app" data-connect-pwa-list-parity="true"><div class="main-view"></div>
+        <nav class="bottom-nav"><button class="nav-tab selected">Чаты</button>
+          <button class="nav-tab">Контакты</button><button class="nav-tab">Настройки</button>
+          <button class="nav-tab connect-calls-tab">Звонки</button></nav>
+      </div>`);
+    await page.addScriptTag({content:`const exports={}; ${compiled}
+      const nav=document.querySelector('nav');
+      window.detach=exports.enablePwaDockDrag(nav);
+      window.clicks=[];
+      for(const b of nav.querySelectorAll('button')) b.addEventListener('click', () => {
+        window.clicks.push(b.textContent);
+        for(const c of nav.querySelectorAll('button')) {
+          if(b.classList.contains('connect-calls-tab') && c!==b) continue;
+          c.classList.toggle('selected',c===b);
+        }
+      });`});
+    const client = await page.context().newCDPSession(page);
+    const dock = page.locator('nav');
+    const locate = name => page.getByRole('button',{name});
+    const at = async name => {
+      const r = await locate(name).boundingBox();
+      return {x:r.x+r.width/2,y:r.y+r.height/2,id:1};
+    };
+    const tsend = (type,p) => client.send('Input.dispatchTouchEvent',{type,touchPoints:p?[p]:[]});
+    const clicks = () => page.evaluate(() => window.clicks);
+    const align = async name => {
+      const {x} = await at(name);
+      await page.waitForFunction(x => {
+        const el=document.querySelector('nav'),style=getComputedStyle(el,'::before');
+        return Math.abs(el.getBoundingClientRect().left+el.clientLeft+parseFloat(style.left)+
+          parseFloat(style.width)/2+new DOMMatrixReadOnly(style.transform).m41-x)<3;
+      },x,{timeout:2000});
+    };
+    const slide = async (from,to) => {
+      const p=await at(from),q=await at(to);
+      await tsend('touchStart',p);
+      for(let step=1;step<=4;step++) {
+        await tsend('touchMove',{...p,x:p.x+(q.x-p.x)*step/4});
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      }
+      return q;
+    };
+    await align('Чаты');
+    await slide('Чаты','Звонки');
+    // Chromium coalesces touchmove until the next frame, so wait on the drawn position.
+    await align('Звонки');
+    assert.deepEqual(await clicks(),[],'no change while holding the glass');
+    await tsend('touchEnd');
+    await align('Звонки');
+    assert.deepEqual(await clicks(),['Звонки'],'one existing Calls click, no ghost click');
+
+    await slide('Звонки','Чаты');
+    await tsend('touchCancel');
+    await align('Звонки');
+    assert.deepEqual(await clicks(),['Звонки'],'cancel returns to the current tab');
+    const outside=await slide('Звонки','Чаты');
+    await tsend('touchMove',{...outside,y:outside.y-45});
+    await tsend('touchEnd');
+    await align('Звонки');
+    assert.deepEqual(await clicks(),['Звонки'],'releasing above the dock cancels the gesture');
+    await slide('Контакты','Настройки');
+    await tsend('touchEnd');
+    assert.deepEqual(await clicks(),['Звонки'],'swipe from an inactive tab does nothing');
+    const verticalStart=await at('Звонки');
+    await tsend('touchStart',verticalStart);
+    await tsend('touchMove',{...verticalStart,y:verticalStart.y-30});
+    await tsend('touchEnd');
+    assert.deepEqual(await clicks(),['Звонки'],'vertical gesture does not change tabs');
+    await locate('Контакты').tap();
+    await align('Контакты');
+    assert.deepEqual(await clicks(),['Звонки','Контакты'],'an ordinary tap still works');
+    await locate('Настройки').focus();
+    await page.keyboard.press('Enter');
+    await align('Настройки');
+    assert.deepEqual(await clicks(),['Звонки','Контакты','Настройки'],'keyboard still activates tabs');
+
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await slide('Настройки','Чаты');
+    assert.deepEqual(await clicks(),['Звонки','Контакты','Настройки']);
+    await tsend('touchEnd');
+    await align('Чаты');
+    assert.deepEqual(await clicks(),['Звонки','Контакты','Настройки','Чаты']);
+    await page.evaluate(() => window.detach());
+    assert.equal(await dock.getAttribute('data-connect-dock-drag'),null);
+  } finally { await browser.close(); }
+});

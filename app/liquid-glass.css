@@ -2680,6 +2680,19 @@
   .connect-app[data-connect-pwa-list-parity="true"] .bottom-nav > .nav-tab {transition:none;}
 }
 
+/* PWA dock: the finger moves the existing decorative glass, not a row of buttons. */
+.connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-drag] {
+  touch-action:pan-y pinch-zoom;
+}
+.connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-dragging]::before {
+  transform:translate3d(var(--connect-dock-drag-x,0px),0,0) !important;
+  transition:none;
+  animation:none !important;
+}
+@media(prefers-reduced-motion:no-preference) {
+  .connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-dragging]::before {scale:1.04 .98;}
+}
+
 /* CONNECT_PWA_CHAT_COMPACT_OFFLINE_V1_20261115 — offline chats use the same 46px avatar as Contacts.
    PresenceAvatar renders an unwrapped .person-avatar while offline; override the legacy
    54/58px :first-child chat sizing without changing online dots or Android. */

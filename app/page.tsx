@@ -30,6 +30,7 @@ import { warmOwnProfileLibraries, warmPeerProfileLibraries } from '../lib/profil
 import { ConnectMusicStatus } from '../components/ConnectMusicSystem';
 import { STICKER_PACKS, stickerFromBody, stickerBody, stickerUrl, type StickerPackId } from '../lib/stickers';
 import { loadWallpaper, saveWallpaper, clearWallpaper } from '../lib/wallpaper';
+import { enablePwaDockDrag } from '../lib/pwa-dock-drag';
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createClient, type User } from '@supabase/supabase-js';
@@ -1293,6 +1294,10 @@ export default function Home() {
   },[]);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const bindPwaDockDrag = useCallback((dock: HTMLElement | null) => {
+    if (!dock || isNativeMediaRuntime()) return;
+    return enablePwaDockDrag(dock);
+  }, []);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   type ViewportAnchor = {chatId:string;items:{id:string;top:number}[];bottom:boolean};
   const viewportAnchor = useRef<ViewportAnchor | null>(null);
@@ -3762,7 +3767,7 @@ const currentName = selected?.other?.display_name || 'Собеседник';
                   {settingsPage==='about' && <div className="settings-group data-settings"><strong>Connect Messenger</strong><p>Версия 3.0</p><p><strong>Разработчики: Алина и Кирилл</strong></p><p className="settings-hint">Мессенджер для личного общения.</p></div>}
                 </div>
               </>}
-            </div><nav className="bottom-nav" aria-label="Основная навигация">
+            </div><nav ref={bindPwaDockDrag} className="bottom-nav" aria-label="Основная навигация">
               {([{ id: 'chats' as const, label: 'Чаты', icon: 'chats' as const }, { id: 'contacts' as const, label: 'Контакты', icon: 'contacts' as const }, { id: 'settings' as const, label: 'Настройки', icon: 'settings' as const }]).map(item => <button type="button" key={item.id} className={'nav-tab' + (tab === item.id ? ' selected' : '')} onClick={() => switchTab(item.id)}><span className="nav-symbol"><Icon name={item.icon} size={24}/>{item.id === 'chats' && unreadTotal > 0 && <em className="connect-nav-count" aria-hidden="true">{unreadTotal > 99 ? '99+' : unreadTotal}</em>}</span><small>{item.label}</small></button>)}
             </nav></>}
     {authGate==='verified' && user && crop && <AvatarCropper url={crop.url} saving={busy} onCancel={closeCrop} onSave={blob=>void uploadAvatar(new File([blob],'avatar.jpg',{type:'image/jpeg'}))}/>}
