@@ -1,0 +1,187 @@
+name: Connect PWA | Single glass lens on main
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-dock-single-lens-main.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-dock-single-lens-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+  CI: 'true'
+jobs:
+  verify-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium
+      - run: node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath())"
+      - name: Apply exact PWA patch
+        env:
+          CONNECT_PWA_PATCH: |2
+            diff --git a/app/connect-icons.css b/app/connect-icons.css
+            index 3b4ae7aaa713bb204f3a9596b75cc34fdf82feda..13c69af0eeff7e99edeef89ba199fc4b727e84a4 100644
+            --- a/app/connect-icons.css
+            +++ b/app/connect-icons.css
+            @@ -24,7 +24,8 @@
+               font-weight: 640;
+               line-height: 1.25;
+             }
+            -.connect-app .bottom-nav .nav-tab.selected {
+            +/* PWA paints selection on the moving dock lens, never on a second tile. */
+            +.connect-app:not([data-connect-pwa-list-parity="true"]) .bottom-nav .nav-tab.selected {
+               color: var(--accent);
+               border: 1px solid color-mix(in srgb, var(--accent) 34%, rgba(186,218,250,.15)) !important;
+               background: linear-gradient(145deg,
+            diff --git a/app/liquid-glass.css b/app/liquid-glass.css
+            index 38bde118ede26d69bb3c1be34a6e23663e7e6255..35f2b7f6259f16b5eb9d3fef908e7ad50c48ab8f 100644
+            --- a/app/liquid-glass.css
+            +++ b/app/liquid-glass.css
+            @@ -2619,14 +2619,16 @@
+               bottom:4px;
+               left:4px;
+               width:calc((100% - 8px) / 3);
+            -  border-radius:18px;
+            +  border-radius:999px;
+               z-index:0;
+               pointer-events:none;
+            -  background:linear-gradient(145deg,
+            -    color-mix(in srgb,var(--accent) 23%,rgba(222,231,241,.26)),
+            -    color-mix(in srgb,var(--wave-secondary,var(--accent)) 9%,rgba(174,192,215,.19)));
+            -  border:1px solid color-mix(in srgb,var(--glass-stroke-hi) 70%,rgba(255,255,255,.13));
+            -  box-shadow:inset 0 1px 0 rgba(255,255,255,.27),0 0 12px color-mix(in srgb,var(--accent) 23%,transparent);
+            +  background:
+            +    radial-gradient(ellipse at 42% 0%,rgba(242,252,255,.28),transparent 74%),
+            +    linear-gradient(155deg,
+            +      color-mix(in srgb,var(--accent) 25%,rgba(222,231,241,.31)),
+            +      color-mix(in srgb,var(--wave-secondary,var(--accent)) 12%,rgba(174,192,215,.25)));
+            +  border:1px solid color-mix(in srgb,var(--glass-stroke-hi) 62%,rgba(235,249,255,.32));
+            +  box-shadow:inset 0 1px 0 rgba(255,255,255,.33),0 0 15px color-mix(in srgb,var(--accent) 32%,transparent);
+               transform:translate3d(0,0,0);
+               transition:transform .36s cubic-bezier(.22,.75,.22,1),width .24s ease;
+               animation:connect-dock-stretch-chats .36s ease-out;
+            @@ -2663,12 +2665,14 @@
+               transition:color .23s ease;
+             }
+             .connect-app[data-connect-pwa-list-parity="true"] .bottom-nav > .nav-tab.selected {
+            -  color:var(--accent);
+            +  color:color-mix(in srgb,var(--accent) 45%,var(--text));
+             }
+             .connect-app.light[data-connect-pwa-list-parity="true"] .bottom-nav::before {
+            -  background:linear-gradient(145deg,rgba(73,92,115,.19),rgba(106,124,143,.13));
+            -  border-color:rgba(65,88,118,.19);
+            -  box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 10px rgba(42,67,93,.10);
+            +  background:
+            +    radial-gradient(ellipse at 42% 0%,rgba(255,255,255,.48),transparent 74%),
+            +    linear-gradient(145deg,rgba(73,92,115,.23),rgba(106,124,143,.16));
+            +  border-color:rgba(65,88,118,.24);
+            +  box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 10px rgba(42,67,93,.12);
+             }
+             /* Transform handles position; scale stretches only the glass, never the buttons. */
+             @keyframes connect-dock-stretch-chats { 28% {scale:1.13 .97} }
+            @@ -2689,8 +2693,16 @@
+               transition:none;
+               animation:none !important;
+             }
+            +/* Keep the old destination semantically selected until release, but let the moving glass own the visual emphasis. */
+            +.connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-dragging] > .nav-tab {
+            +  color:var(--muted);
+            +  transition:none;
+            +}
+            +.connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-dragging] > .nav-tab.selected .nav-symbol svg {
+            +  filter:none;
+            +}
+             @media(prefers-reduced-motion:no-preference) {
+            -  .connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-dragging]::before {scale:1.04 .98;}
+            +  .connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-dragging]::before {scale:1.08 .98;}
+             }
+             
+             /* CONNECT_PWA_CHAT_COMPACT_OFFLINE_V1_20261115 — offline chats use the same 46px avatar as Contacts.
+            diff --git a/tests/pwa-dock-drag.test.cjs b/tests/pwa-dock-drag.test.cjs
+            index 6aa4ae5c600493712803abcf8c298a22eb66f4a6..79ef02ad15effebbaa8a16cc4e8c5719227df55a 100644
+            --- a/tests/pwa-dock-drag.test.cjs
+            +++ b/tests/pwa-dock-drag.test.cjs
+            @@ -17,7 +17,9 @@ test('real touch drags only the active glass and switches one tab only when rele
+               const compiled = ts.transpileModule(source('lib/pwa-dock-drag.ts'), {
+                 compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}
+               }).outputText;
+            -  const css = source('app/globals.css') + source('app/liquid-glass.css');
+            +  // Use the real cascade, including the later icon sheet that used to paint a second capsule.
+            +  const css = [...source('app/layout.tsx').matchAll(/import '\.\/(.+\.css)';/g)]
+            +    .map(([,name]) => source('app/'+name)).join('\n');
+               const hub = source('components/ConnectCallsHub.tsx');
+               const start = hub.indexOf('.connect-app .bottom-nav>.connect-calls-tab {');
+               const end = hub.indexOf('.connect-app .bottom-nav>.connect-calls-tab svg');
+            @@ -69,10 +71,24 @@ test('real touch drags only the active glass and switches one tab only when rele
+                   return q;
+                 };
+                 await align('Чаты');
+            +    const selected = page.getByRole('button',{name:'Чаты'});
+            +    const paint = el => {
+            +      const s=getComputedStyle(el);
+            +      return [s.backgroundImage,s.boxShadow,s.borderTopColor];
+            +    };
+            +    assert.deepEqual(await selected.evaluate(paint),['none','none','rgba(0, 0, 0, 0)'],
+            +      'only the moving glass paints a highlight; the active button has no second tile');
+            +    await dock.evaluate(el => el.parentElement.removeAttribute('data-connect-pwa-list-parity'));
+            +    assert.notEqual((await selected.evaluate(paint))[0],'none','non-PWA still has its own selected button');
+            +    await dock.evaluate(el => el.parentElement.setAttribute('data-connect-pwa-list-parity','true'));
+            +    await align('Чаты');
+                 await slide('Чаты','Звонки');
+                 // Chromium coalesces touchmove until the next frame, so wait on the drawn position.
+                 await align('Звонки');
+                 assert.deepEqual(await clicks(),[],'no change while holding the glass');
+            +    assert.equal(await selected.evaluate(el => getComputedStyle(el).color),
+            +      await locate('Контакты').evaluate(el => getComputedStyle(el).color),
+            +      'while dragging, the old icon no longer draws a separate accent');
+                 await tsend('touchEnd');
+                 await align('Звонки');
+                 assert.deepEqual(await clicks(),['Звонки'],'one existing Calls click, no ghost click');
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/connect-pwa-dock-single-lens.patch"
+          printf '%s' "$CONNECT_PWA_PATCH" > "$patch"
+          echo "b17b19d93c885e0850f63944eedfb624397c2c915125ffb5d1cebf6324027a99  $patch" | sha256sum --check
+          if ! git apply --reverse --check "$patch"; then
+            sha256sum --check <<'EXPECTED_BASE'
+          23586e1d35fb3928a2be024ca849c71cdfeb51cbf05cdef315d6b022cdf213ac  app/connect-icons.css
+          520a08829bb1b0691c68a271e10873d048e83786d8f1d92c2fe6c2fe73a7481b  app/liquid-glass.css
+          59ae49d7b0ebb2acfc003bf79f925737434a16fa0859dccdd7f1488de131a142  tests/pwa-dock-drag.test.cjs
+          EXPECTED_BASE
+            git apply --check --index "$patch"
+            git apply --index "$patch"
+          fi
+          sha256sum --check <<'EXPECTED_RESULT'
+          f50ba1866dbf9d7266a3bd148d64261d66a86167d0f67c15daebd888755b1926  app/connect-icons.css
+          2c4a3cd93221ace7b0c713a8175629886513aa29ea5790990f46512bf3fa6cc4  app/liquid-glass.css
+          3494989ea6f08250dd306e40ffeb3712c6721369d673ec0f7d23215e638684c0  tests/pwa-dock-drag.test.cjs
+          EXPECTED_RESULT
+          git diff --cached --check
+      - run: npm run typecheck
+      - run: node tests/pwa-dock-motion.test.cjs && node tests/pwa-calls-dock-tap-order.test.cjs && node tests/pwa-list-parity-gesture.test.cjs
+      - run: npm test
+      - run: npm run build
+      - name: Commit only the verified PWA changes to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix(pwa): render one luminous dock lens"
+          git push origin HEAD:refs/heads/main
