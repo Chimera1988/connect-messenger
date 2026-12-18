@@ -327,7 +327,7 @@ jobs:
             +commit;
             diff --git a/tests/message-reactions.test.cjs b/tests/message-reactions.test.cjs
             new file mode 100644
-            index 0000000..e5812d7
+            index 0000000..f0ff6b0
             --- /dev/null
             +++ b/tests/message-reactions.test.cjs
             @@ -0,0 +1,90 @@
@@ -403,7 +403,7 @@ jobs:
             + const {chromium}=require('playwright-core');
             + const browser=await chromium.launch({executablePath:process.env.CONNECT_CHROMIUM_PATH||undefined,args:['--no-sandbox']});
             + try{
-            +  const page=await browser.newPage({viewport:{width:320,height:560},hasTouch:true,isMobile:true});
+            +  const page=await browser.newPage({viewport:{width:320,height:560},hasTouch:true,isMobile:true,reducedMotion:'reduce'});
             +  await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${global}</style>
             +    <main class="connect-app dark" style="--accent:#198f78;--menu:#223344;--text:#fff;--border:#8790a3">
             +    <div class="context-overlay"><div class="floating-menu menu-right" style="top:12px">
@@ -414,7 +414,7 @@ jobs:
             +  const buttons=await picker.getByRole('button').evaluateAll(nodes=>nodes.map(el=>{
             +    const b=el.getBoundingClientRect();return {left:b.left,right:b.right,width:b.width,height:b.height};}));
             +  assert.equal(buttons.length,6);
-            +  assert.ok(buttons.every(b=>b.left>=0 && b.right<=320 && b.width>=36 && b.height>=42));
+            +  assert.ok(buttons.every(b=>b.left>=0 && b.right<=320 && b.width>=36 && b.height>=42),JSON.stringify(buttons));
             +  assert.ok(buttons.every((b,i)=>!i || b.left>=buttons[i-1].right));
             +  const reply=page.getByRole('button',{name:'Ответить'});
             +  assert.ok((await reply.boundingBox()).y>=(await picker.boundingBox()).y+42);
@@ -426,7 +426,7 @@ jobs:
           set -euo pipefail
           patch="$RUNNER_TEMP/connect-pwa-message-reactions.patch"
           printf '%s' "$CONNECT_PWA_PATCH" > "$patch"
-          echo "4adcc044230644d47f14d5b133897476c839f3c8075e1a7f4517426c11cdae5b  $patch" | sha256sum --check
+          echo "cbe5a7b2e0245f7f9eb7734c32fc4be11ba2d7538d4c4fff667427add3066dac  $patch" | sha256sum --check
           if ! git apply --reverse --check "$patch"; then
             sha256sum --check <<'EXPECTED_BASE'
           fadaf11207f9e0d24c4d65416d27db16f2282d371234423cab0ca834f465dbb3  app/globals.css
@@ -447,7 +447,7 @@ jobs:
           1aa7ef139428bf6fbf8fc659b13e49a3880ef18565906e9951f652b4588bf2d0  lib/use-message-reactions.ts
           0c6421ec385c8c7e2c646f7cbb01885e27e4a5e5fe11f869436a865b51d61d6a  package.json
           47a8bffaac817408303ca9342d304aa79b09432d24d1e30bafc5ea85105fb836  sql/connect_message_reactions.sql
-          428492fe6acfec289ff99d142b4c750b6c7eb7a3ac41988ba09863e3e87d4c3d  tests/message-reactions.test.cjs
+          08e29e44949238cbac39197ab07e9d23329b6a472992ff36e91bde9e81d1211f  tests/message-reactions.test.cjs
           EXPECTED_RESULT
           git diff --cached --check
       - run: npm run typecheck
