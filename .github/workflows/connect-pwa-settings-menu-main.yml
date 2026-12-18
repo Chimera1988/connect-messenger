@@ -1,0 +1,204 @@
+name: Connect PWA | Settings press and icons on main
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-settings-menu-main.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-settings-menu-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+  CI: 'true'
+jobs:
+  verify-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium
+      - run: node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath())"
+      - name: Apply exact PWA patch
+        env:
+          CONNECT_PWA_PATCH: |2
+            diff --git a/app/liquid-glass.css b/app/liquid-glass.css
+            index d72e9bcea8226f5d68713423f247756702089fec..7c271e2af8696e6aa8ed9ee0b5d8e89c2f1d7549 100644
+            --- a/app/liquid-glass.css
+            +++ b/app/liquid-glass.css
+            @@ -279,6 +279,14 @@
+               box-shadow: inset 0 1px 0 rgba(255,255,255,.10), 0 10px 28px rgba(0,0,0,.15);
+             }
+             .connect-app .settings-menu-row:active { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+            +.connect-app[data-connect-pwa-list-parity="true"] .settings-menu-row:active {
+            +  background: transparent;
+            +}
+            +.connect-app[data-connect-pwa-list-parity="true"] .settings-menu-row > .setting-icon > svg {
+            +  width: 24px;
+            +  height: 24px;
+            +}
+            +
+             .connect-app .settings-hint { line-height: 1.5; }
+             .connect-app .settings-content { padding-bottom: 30px; }
+             .connect-app .wallpaper-settings .settings-action {
+            diff --git a/app/page.tsx b/app/page.tsx
+            index 97af9d39500f4044b040342e8300003bf3d89364..8e35ae63623a52505c74bec80e68fe20ecc2669d 100644
+            --- a/app/page.tsx
+            +++ b/app/page.tsx
+            @@ -144,7 +144,14 @@ function isPlayableAudioFile(m: Message): boolean {
+             type ChatReadingEntry = { chatId: string; readAt: string; firstUnreadId: string | null; anchorId: string | null };
+             type Gesture = { id: string; x: number; y: number; dx: number; dy: number; timer: number | null; opened: boolean };
+             type IconName = 'chats' | 'contacts' | 'settings' | 'smile' | 'back' | 'search' | 'write' | 'send' | 'reply' |
+            -  'edit' | 'copy' | 'trash' | 'close' | 'check' | 'moon' | 'sun' | 'logout' | 'shield' | 'info' | 'chevron' | 'arrow' | 'message' | 'camera' | 'user' | 'plus' | 'mic' | 'stop' | 'file' | 'play' | 'dots' | 'forward';
+            +  'edit' | 'copy' | 'trash' | 'close' | 'check' | 'moon' | 'sun' | 'logout' | 'shield' | 'info' | 'chevron' | 'arrow' | 'message' | 'camera' | 'user' | 'plus' | 'mic' | 'stop' | 'file' | 'play' | 'dots' | 'forward' | 'bell' | 'database' | 'archive';
+            +
+            +const PWA_SETTINGS_ICON_OVERRIDES: Partial<Record<SettingsPage, IconName>> = {
+            +  stickers: 'smile',
+            +  usage: 'database',
+            +  notifications: 'bell',
+            +  data: 'archive',
+            +};
+             
+             function Icon({ name, size = 22, stroke = 1.9 }: { name: IconName; size?: number; stroke?: number }) {
+               if (name === 'back' || name === 'close') return <ConnectInterfaceIcon name={name} size={size}/>;
+            @@ -166,6 +173,9 @@ function Icon({ name, size = 22, stroke = 1.9 }: { name: IconName; size?: number
+                 logout: <><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"/><path d="M13 8l4 4-4 4m4-4H9"/></>,
+                 shield: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 11 2 2 4-4"/></>,
+                 info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></>,
+            +    bell: <><path d="M18 9a6 6 0 0 0-12 0c0 5-1.6 6.6-2.5 8h17C19.6 15.6 18 14 18 9Z"/><path d="M10 20a2 2 0 0 0 4 0"/></>,
+            +    database: <><ellipse cx="12" cy="5.6" rx="8" ry="3.1"/><path d="M4 5.6v12.8c0 1.7 3.6 3.1 8 3.1s8-1.4 8-3.1V5.6M4 12c0 1.7 3.6 3.1 8 3.1s8-1.4 8-3.1"/></>,
+            +    archive: <><rect x="3" y="4" width="18" height="4.5" rx="1"/><path d="M5 8.5v10a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5v-10M10 12.5h4"/></>,
+                 chevron: <path d="m9 5 7 7-7 7"/>,
+                 arrow: <path d="m5 12 14 0m-6-6 6 6-6 6"/>,
+                 camera: <><path d="M3.6 7h3.1l1.7-2.5h7.2L17.3 7h3.1c.85 0 1.5.65 1.5 1.5v10.4c0 .9-.65 1.6-1.5 1.6H3.6c-.85 0-1.5-.7-1.5-1.6V8.5c0-.85.65-1.5 1.5-1.5Z"/><circle cx="12" cy="13.4" r="3.65"/></>,
+            @@ -3686,7 +3696,7 @@ const currentName = selected?.other?.display_name || 'Собеседник';
+                               {settingsPage==='home' && <>
+                                 <button type="button" className="settings-profile" onClick={()=>showProfile(user.id)}><Avatar size="lg" name={ownProfile?.display_name||'Мой профиль'} id={user.id} url={avatarUrls[user.id]}/><div><strong>{ownProfile?.display_name||'Мой профиль'}</strong><span>{ownProfile?.bio||user.email}</span></div><Icon name="chevron" size={19}/></button>
+                                 <div className="settings-group settings-menu">
+            -                      {([{id:'appearance',icon:'sun',title:'Оформление',subtitle:'Тема, цвет и фон чатов'},{id:'stickers',icon:'message',title:'Стикеры',subtitle:'Наборы и избранное'},...(admin?[{id:'members' as SettingsPage,icon:'contacts' as IconName,title:'Управление участниками',subtitle:'Приглашения в Connect'},{id:'usage' as SettingsPage,icon:'file' as IconName,title:'Хранилище и трафик',subtitle:'Статистика Supabase'}]:[]),{id:'notifications',icon:'info',title:'Уведомления',subtitle:'Звуки и push-уведомления'},{id:'data',icon:'file',title:'Данные и хранилище',subtitle:'Экспорт и очистка'},{id:'privacy',icon:'shield',title:'Приватность',subtitle:'Безопасность переписок'},{id:'about',icon:'info',title:'О приложении',subtitle:'Версия и разработчики'}] as {id:SettingsPage;icon:IconName;title:string;subtitle:string}[]).map((item,i,items)=><div key={item.id} className={settingsMenuSegmentClasses(items,i)}>{i>0&&<div className="setting-divider"/>}<button type="button" className="settings-menu-row" onClick={()=>setSettingsPage(item.id)}><span className="setting-icon"><Icon name={item.icon} size={19}/></span><span><strong>{item.title}</strong><small>{item.subtitle}</small></span><Icon name="chevron" size={19}/></button></div>)}
+            +                      {([{id:'appearance',icon:'sun',title:'Оформление',subtitle:'Тема, цвет и фон чатов'},{id:'stickers',icon:'message',title:'Стикеры',subtitle:'Наборы и избранное'},...(admin?[{id:'members' as SettingsPage,icon:'contacts' as IconName,title:'Управление участниками',subtitle:'Приглашения в Connect'},{id:'usage' as SettingsPage,icon:'file' as IconName,title:'Хранилище и трафик',subtitle:'Статистика Supabase'}]:[]),{id:'notifications',icon:'info',title:'Уведомления',subtitle:'Звуки и push-уведомления'},{id:'data',icon:'file',title:'Данные и хранилище',subtitle:'Экспорт и очистка'},{id:'privacy',icon:'shield',title:'Приватность',subtitle:'Безопасность переписок'},{id:'about',icon:'info',title:'О приложении',subtitle:'Версия и разработчики'}] as {id:SettingsPage;icon:IconName;title:string;subtitle:string}[]).map((item,i,items)=><div key={item.id} className={settingsMenuSegmentClasses(items,i)}>{i>0&&<div className="setting-divider"/>}<button type="button" className="settings-menu-row" onClick={()=>setSettingsPage(item.id)}><span className="setting-icon"><Icon name={isNativeMediaRuntime() ? item.icon : (PWA_SETTINGS_ICON_OVERRIDES[item.id] ?? item.icon)} size={19}/></span><span><strong>{item.title}</strong><small>{item.subtitle}</small></span><Icon name="chevron" size={19}/></button></div>)}
+                                 </div><button type="button" className="logout-button" onClick={()=>void logout()}><Icon name="logout" size={20}/> Выйти из аккаунта</button>
+                               </>}
+                               {settingsPage==='appearance' && <>
+            diff --git a/tests/pwa-settings-icons.test.cjs b/tests/pwa-settings-icons.test.cjs
+            index a32eb6cf87405916e46fd150c276eb55b105fc17..9c946500230a2ce1d248fea9c1e8a8bed6bb4131 100644
+            --- a/tests/pwa-settings-icons.test.cjs
+            +++ b/tests/pwa-settings-icons.test.cjs
+            @@ -8,7 +8,7 @@ const read = path => readFileSync(join(__dirname,'..',path),'utf8');
+             test('only the PWA settings menu uses bare icons and its rows still respond to taps', async () => {
+               const css = [...read('app/layout.tsx').matchAll(/import '\.\/(.+\.css)';/g)]
+                 .map(([,name])=>read('app/'+name)).join('\n');
+            -  assert.ok(read('app/page.tsx').includes('className="settings-menu-row" onClick={()=>setSettingsPage(item.id)}><span className="setting-icon"><Icon'));
+            +  assert.ok(read('app/page.tsx').includes('className="settings-menu-row" onClick={()=>setSettingsPage(item.id)}'));
+               const browser = await chromium.launch({executablePath:process.env.CONNECT_CHROMIUM_PATH||undefined,args:['--no-sandbox']});
+               try {
+                 for(const theme of ['dark','light']) {
+            @@ -16,7 +16,7 @@ test('only the PWA settings menu uses bare icons and its rows still respond to t
+                   const icon = '<span class="setting-icon"><svg width="19" height="19"></svg></span>';
+                   await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style>
+                     <main class="connect-app ${theme}" data-connect-pwa-list-parity="true" style="--accent:#198f78">
+            -          <div class="settings-menu"><button class="settings-menu-row" onclick="this.dataset.tapped='yes'">${icon}<span>Оформление</span></button></div>
+            +          <div class="settings-menu"><button class="settings-menu-row" onclick="this.dataset.tapped='yes'">${icon}<span>Данные и хранилище</span></button></div>
+                       <div class="settings-theme">${icon}</div>
+                     </main>`);
+                   const menu = page.locator('.settings-menu .setting-icon');
+            @@ -25,14 +25,53 @@ test('only the PWA settings menu uses bare icons and its rows still respond to t
+                     return [s.backgroundImage,s.backgroundColor,s.borderTopWidth,s.boxShadow,s.width];
+                   });
+                   assert.deepEqual(await style(menu),['none','rgba(0, 0, 0, 0)','0px','none','33px']);
+            -      const row = page.getByRole('button',{name:'Оформление'});
+            +      const row = page.getByRole('button',{name:'Данные и хранилище'});
+            +      const session = await page.context().newCDPSession(page);
+            +      await session.send('DOM.enable');
+            +      await session.send('CSS.enable');
+            +      const {root} = await session.send('DOM.getDocument');
+            +      const {nodeId} = await session.send('DOM.querySelector',{nodeId:root.nodeId,selector:'.settings-menu-row'});
+            +      const state = forcedPseudoClasses=>session.send('CSS.forcePseudoState',{nodeId,forcedPseudoClasses});
+            +      const tint = ()=>row.evaluate(el=>getComputedStyle(el).backgroundColor);
+            +      const rest = await tint();
+            +      await state(['active']);
+            +      assert.equal(await tint(),rest,'a held PWA row must not tint');
+            +      await state(['focus-visible']);
+            +      assert.equal(await row.evaluate(el=>getComputedStyle(el).outlineWidth),'2px');
+            +      await state([]);
+            +      assert.deepEqual(await menu.locator('svg').evaluate(el=>[el.clientWidth,el.clientHeight]),[24,24]);
+                   await row.tap();
+                   assert.equal(await row.getAttribute('data-tapped'),'yes');
+                   const unchanged = await style(page.locator('.settings-theme .setting-icon'));
+                   assert.notEqual(unchanged[0],'none');
+                   await page.locator('.connect-app').evaluate(el=>el.removeAttribute('data-connect-pwa-list-parity'));
+                   assert.deepEqual(await style(menu),unchanged);
+            +      await state(['active']);
+            +      assert.notEqual(await tint(),rest,'native row still retains its original press tint');
+            +      assert.deepEqual(await menu.locator('svg').evaluate(el=>[el.clientWidth,el.clientHeight]),[19,19]);
+                   await page.close();
+                 }
+               } finally {await browser.close();}
+             });
+            +
+            +test('PWA settings rows have eight distinct outline icons, including a smile for stickers', () => {
+            +  const page = read('app/page.tsx');
+            +  const menu = page.slice(page.indexOf('className="settings-group settings-menu"'),page.indexOf('className="logout-button"'));
+            +  const defaults = [...menu.matchAll(/id:'(\w+)'(?: as SettingsPage)?,icon:'(\w+)'/g)];
+            +  const overrideSource = page.match(/const PWA_SETTINGS_ICON_OVERRIDES[^=]*=\s*\{([\s\S]*?)\};/)?.[1]??'';
+            +  const overrides = Object.fromEntries([...overrideSource.matchAll(/(\w+):\s*'(\w+)'/g)].map(([,id,icon])=>[id,icon]));
+            +  const icons = Object.fromEntries(defaults.map(([,id,icon])=>[id,overrides[id]??icon]));
+            +  assert.equal(Object.keys(icons).length,8);
+            +  assert.equal(icons.stickers,'smile');
+            +  assert.equal(new Set(Object.values(icons)).size,8);
+            +  assert.ok(menu.includes('PWA_SETTINGS_ICON_OVERRIDES[item.id]'),'settings render the PWA icon choices');
+            +  const ts = require('typescript');
+            +  const React = require('react');
+            +  const {renderToStaticMarkup} = require('react-dom/server');
+            +  const iconSource = page.slice(page.indexOf('function Icon('),page.indexOf('const avatarColors'));
+            +  const js = ts.transpileModule(iconSource,{compilerOptions:{jsx:ts.JsxEmit.React}}).outputText;
+            +  const Icon = Function('React',js+'\nreturn Icon;')(React);
+            +  const vectors = Object.values(icons).map(name=>renderToStaticMarkup(React.createElement(Icon,{name})));
+            +  assert.equal(new Set(vectors).size,8);
+            +  assert.ok(vectors.every(svg=>svg.includes('stroke-linecap="round"') && /<(path|circle|rect|ellipse)\b/.test(svg)));
+            +});
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/connect-pwa-settings-menu.patch"
+          printf '%s' "$CONNECT_PWA_PATCH" > "$patch"
+          echo "9a32a767b2534724336586de7a3ffcf2eb0d6f357426f421c8520eafbf86242d  $patch" | sha256sum --check
+          if ! git apply --reverse --check "$patch"; then
+            sha256sum --check <<'EXPECTED_BASE'
+          2b2fd63fb222caef541074056063c3da7db1c3daa59e684aa6009d859c4497d7  app/liquid-glass.css
+          0453c3ba6942f1ba559cd9715c91706717d67904760ead3c199fa943cc37e279  app/page.tsx
+          9758a306396416e81fa58293068c93e25fcf04654f665f8fd272d8d6e6265984  tests/pwa-settings-icons.test.cjs
+          EXPECTED_BASE
+            git apply --check --index "$patch"
+            git apply --index "$patch"
+          fi
+          sha256sum --check <<'EXPECTED_RESULT'
+          25c7e3e975c93b6c9a6ab026d25c52326df11e2e34dbd4553f5b26fce24a0f02  app/liquid-glass.css
+          dbcb150f0fc51e7fcdb7baea9e2ec0539b3b63d4ee3ea6e50afb53975178ba0a  app/page.tsx
+          3e874a9fa13b7503d4e8542e0881bdbcd6e24d69f0f811ccaa32919dd0bed0f6  tests/pwa-settings-icons.test.cjs
+          EXPECTED_RESULT
+          git diff --cached --check
+      - run: npm run typecheck
+      - run: node tests/pwa-settings-icons.test.cjs && node tests/settings-menu-groups.test.cjs && node tests/pwa-chat-call-controls.test.cjs
+      - run: npm test
+      - run: npm run build
+      - name: Commit only the verified PWA changes to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "style(pwa): refine settings icons and remove hold tint"
+          git push origin HEAD:refs/heads/main
