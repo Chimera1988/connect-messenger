@@ -2619,14 +2619,16 @@
   bottom:4px;
   left:4px;
   width:calc((100% - 8px) / 3);
-  border-radius:18px;
+  border-radius:999px;
   z-index:0;
   pointer-events:none;
-  background:linear-gradient(145deg,
-    color-mix(in srgb,var(--accent) 23%,rgba(222,231,241,.26)),
-    color-mix(in srgb,var(--wave-secondary,var(--accent)) 9%,rgba(174,192,215,.19)));
-  border:1px solid color-mix(in srgb,var(--glass-stroke-hi) 70%,rgba(255,255,255,.13));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.27),0 0 12px color-mix(in srgb,var(--accent) 23%,transparent);
+  background:
+    radial-gradient(ellipse at 42% 0%,rgba(242,252,255,.28),transparent 74%),
+    linear-gradient(155deg,
+      color-mix(in srgb,var(--accent) 25%,rgba(222,231,241,.31)),
+      color-mix(in srgb,var(--wave-secondary,var(--accent)) 12%,rgba(174,192,215,.25)));
+  border:1px solid color-mix(in srgb,var(--glass-stroke-hi) 62%,rgba(235,249,255,.32));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.33),0 0 15px color-mix(in srgb,var(--accent) 32%,transparent);
   transform:translate3d(0,0,0);
   transition:transform .36s cubic-bezier(.22,.75,.22,1),width .24s ease;
   animation:connect-dock-stretch-chats .36s ease-out;
@@ -2663,12 +2665,14 @@
   transition:color .23s ease;
 }
 .connect-app[data-connect-pwa-list-parity="true"] .bottom-nav > .nav-tab.selected {
-  color:var(--accent);
+  color:color-mix(in srgb,var(--accent) 45%,var(--text));
 }
 .connect-app.light[data-connect-pwa-list-parity="true"] .bottom-nav::before {
-  background:linear-gradient(145deg,rgba(73,92,115,.19),rgba(106,124,143,.13));
-  border-color:rgba(65,88,118,.19);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 10px rgba(42,67,93,.10);
+  background:
+    radial-gradient(ellipse at 42% 0%,rgba(255,255,255,.48),transparent 74%),
+    linear-gradient(145deg,rgba(73,92,115,.23),rgba(106,124,143,.16));
+  border-color:rgba(65,88,118,.24);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 10px rgba(42,67,93,.12);
 }
 /* Transform handles position; scale stretches only the glass, never the buttons. */
 @keyframes connect-dock-stretch-chats { 28% {scale:1.13 .97} }
@@ -2689,8 +2693,16 @@
   transition:none;
   animation:none !important;
 }
+/* Keep the old destination semantically selected until release, but let the moving glass own the visual emphasis. */
+.connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-dragging] > .nav-tab {
+  color:var(--muted);
+  transition:none;
+}
+.connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-dragging] > .nav-tab.selected .nav-symbol svg {
+  filter:none;
+}
 @media(prefers-reduced-motion:no-preference) {
-  .connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-dragging]::before {scale:1.04 .98;}
+  .connect-app[data-connect-pwa-list-parity="true"] .bottom-nav[data-connect-dock-dragging]::before {scale:1.08 .98;}
 }
 
 /* CONNECT_PWA_CHAT_COMPACT_OFFLINE_V1_20261115 — offline chats use the same 46px avatar as Contacts.

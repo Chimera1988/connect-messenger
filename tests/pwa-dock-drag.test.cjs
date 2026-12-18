@@ -17,7 +17,9 @@ test('real touch drags only the active glass and switches one tab only when rele
   const compiled = ts.transpileModule(source('lib/pwa-dock-drag.ts'), {
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}
   }).outputText;
-  const css = source('app/globals.css') + source('app/liquid-glass.css');
+  // Use the real cascade, including the later icon sheet that used to paint a second capsule.
+  const css = [...source('app/layout.tsx').matchAll(/import '\.\/(.+\.css)';/g)]
+    .map(([,name]) => source('app/'+name)).join('\n');
   const hub = source('components/ConnectCallsHub.tsx');
   const start = hub.indexOf('.connect-app .bottom-nav>.connect-calls-tab {');
   const end = hub.indexOf('.connect-app .bottom-nav>.connect-calls-tab svg');
@@ -69,10 +71,24 @@ test('real touch drags only the active glass and switches one tab only when rele
       return q;
     };
     await align('Чаты');
+    const selected = page.getByRole('button',{name:'Чаты'});
+    const paint = el => {
+      const s=getComputedStyle(el);
+      return [s.backgroundImage,s.boxShadow,s.borderTopColor];
+    };
+    assert.deepEqual(await selected.evaluate(paint),['none','none','rgba(0, 0, 0, 0)'],
+      'only the moving glass paints a highlight; the active button has no second tile');
+    await dock.evaluate(el => el.parentElement.removeAttribute('data-connect-pwa-list-parity'));
+    assert.notEqual((await selected.evaluate(paint))[0],'none','non-PWA still has its own selected button');
+    await dock.evaluate(el => el.parentElement.setAttribute('data-connect-pwa-list-parity','true'));
+    await align('Чаты');
     await slide('Чаты','Звонки');
     // Chromium coalesces touchmove until the next frame, so wait on the drawn position.
     await align('Звонки');
     assert.deepEqual(await clicks(),[],'no change while holding the glass');
+    assert.equal(await selected.evaluate(el => getComputedStyle(el).color),
+      await locate('Контакты').evaluate(el => getComputedStyle(el).color),
+      'while dragging, the old icon no longer draws a separate accent');
     await tsend('touchEnd');
     await align('Звонки');
     assert.deepEqual(await clicks(),['Звонки'],'one existing Calls click, no ghost click');
