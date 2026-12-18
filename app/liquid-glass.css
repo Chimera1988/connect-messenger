@@ -190,6 +190,13 @@
   box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 3px 10px rgba(0,0,0,.18);
 }
 
+/* PWA settings landing rows have bare icons; keep their alignment and hit area. */
+.connect-app[data-connect-pwa-list-parity="true"] .settings-menu-row > .setting-icon {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
 /* Chats & contacts: subtle separators over glass, without opaque bands. */
 .connect-app .chat-rows .dialog-entry {
   background: linear-gradient(110deg, rgba(40, 57, 76, .33), rgba(25, 35, 51, .21));
