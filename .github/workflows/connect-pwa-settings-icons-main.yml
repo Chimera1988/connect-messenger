@@ -1,0 +1,143 @@
+name: Connect PWA | Settings icons on main
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-settings-icons-main.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-settings-icons-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+  CI: 'true'
+jobs:
+  verify-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium
+      - run: node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath())"
+      - name: Apply exact PWA patch
+        env:
+          CONNECT_PWA_PATCH: |2
+            diff --git a/app/liquid-glass.css b/app/liquid-glass.css
+            index 9d448f004b63e1de75b2b81487b958cb3024da7f..d72e9bcea8226f5d68713423f247756702089fec 100644
+            --- a/app/liquid-glass.css
+            +++ b/app/liquid-glass.css
+            @@ -190,6 +190,13 @@
+               box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 3px 10px rgba(0,0,0,.18);
+             }
+             
+            +/* PWA settings landing rows have bare icons; keep their alignment and hit area. */
+            +.connect-app[data-connect-pwa-list-parity="true"] .settings-menu-row > .setting-icon {
+            +  background: transparent;
+            +  border: 0;
+            +  box-shadow: none;
+            +}
+            +
+             /* Chats & contacts: subtle separators over glass, without opaque bands. */
+             .connect-app .chat-rows .dialog-entry {
+               background: linear-gradient(110deg, rgba(40, 57, 76, .33), rgba(25, 35, 51, .21));
+            diff --git a/package.json b/package.json
+            index 5834f3ec902562c0c5fc7fb7a7e685563ed15ec7..d2c70a9c4bb7d052eb51324ff34a188ba6d1df47 100644
+            --- a/package.json
+            +++ b/package.json
+            @@ -7,7 +7,7 @@
+                 "build": "next build",
+                 "start": "next start",
+                 "typecheck": "tsc --noEmit",
+            -    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs"
+            +    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs"
+               },
+               "dependencies": {
+                 "@supabase/supabase-js": "2.57.0",
+            diff --git a/tests/pwa-settings-icons.test.cjs b/tests/pwa-settings-icons.test.cjs
+            new file mode 100644
+            index 0000000000000000000000000000000000000000..a32eb6cf87405916e46fd150c276eb55b105fc17
+            --- /dev/null
+            +++ b/tests/pwa-settings-icons.test.cjs
+            @@ -0,0 +1,38 @@
+            +const assert = require('node:assert/strict');
+            +const {readFileSync} = require('node:fs');
+            +const {join} = require('node:path');
+            +const test = require('node:test');
+            +const {chromium} = require('playwright-core');
+            +const read = path => readFileSync(join(__dirname,'..',path),'utf8');
+            +
+            +test('only the PWA settings menu uses bare icons and its rows still respond to taps', async () => {
+            +  const css = [...read('app/layout.tsx').matchAll(/import '\.\/(.+\.css)';/g)]
+            +    .map(([,name])=>read('app/'+name)).join('\n');
+            +  assert.ok(read('app/page.tsx').includes('className="settings-menu-row" onClick={()=>setSettingsPage(item.id)}><span className="setting-icon"><Icon'));
+            +  const browser = await chromium.launch({executablePath:process.env.CONNECT_CHROMIUM_PATH||undefined,args:['--no-sandbox']});
+            +  try {
+            +    for(const theme of ['dark','light']) {
+            +      const page = await browser.newPage({viewport:{width:390,height:720},hasTouch:true,isMobile:true});
+            +      const icon = '<span class="setting-icon"><svg width="19" height="19"></svg></span>';
+            +      await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style>
+            +        <main class="connect-app ${theme}" data-connect-pwa-list-parity="true" style="--accent:#198f78">
+            +          <div class="settings-menu"><button class="settings-menu-row" onclick="this.dataset.tapped='yes'">${icon}<span>Оформление</span></button></div>
+            +          <div class="settings-theme">${icon}</div>
+            +        </main>`);
+            +      const menu = page.locator('.settings-menu .setting-icon');
+            +      const style = node => node.evaluate(el=>{
+            +        const s=getComputedStyle(el);
+            +        return [s.backgroundImage,s.backgroundColor,s.borderTopWidth,s.boxShadow,s.width];
+            +      });
+            +      assert.deepEqual(await style(menu),['none','rgba(0, 0, 0, 0)','0px','none','33px']);
+            +      const row = page.getByRole('button',{name:'Оформление'});
+            +      await row.tap();
+            +      assert.equal(await row.getAttribute('data-tapped'),'yes');
+            +      const unchanged = await style(page.locator('.settings-theme .setting-icon'));
+            +      assert.notEqual(unchanged[0],'none');
+            +      await page.locator('.connect-app').evaluate(el=>el.removeAttribute('data-connect-pwa-list-parity'));
+            +      assert.deepEqual(await style(menu),unchanged);
+            +      await page.close();
+            +    }
+            +  } finally {await browser.close();}
+            +});
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/connect-pwa-settings-icons.patch"
+          printf '%s' "$CONNECT_PWA_PATCH" > "$patch"
+          echo "3481319056a2e15d576ff4b3a295cce4917b9680246173c62b1fa4bea7d92b12  $patch" | sha256sum --check
+          if ! git apply --reverse --check "$patch"; then
+            sha256sum --check <<'EXPECTED_BASE'
+          721a2ca73419145c640d40a7d85623d23a5e2e3d82d8269a6f7b9ee2330f4788  app/liquid-glass.css
+          44c441927c564c20ee70d9e9f494723d8f5379c03972efbb9946c234fd50356c  package.json
+          EXPECTED_BASE
+            git apply --check --index "$patch"
+            git apply --index "$patch"
+          fi
+          sha256sum --check <<'EXPECTED_RESULT'
+          2b2fd63fb222caef541074056063c3da7db1c3daa59e684aa6009d859c4497d7  app/liquid-glass.css
+          7cc37e45756097d8eea57d37ce7f810e9a849354aa1c4e36cd68671815574e21  package.json
+          9758a306396416e81fa58293068c93e25fcf04654f665f8fd272d8d6e6265984  tests/pwa-settings-icons.test.cjs
+          EXPECTED_RESULT
+          git diff --cached --check
+      - run: npm run typecheck
+      - run: node tests/pwa-settings-icons.test.cjs && node tests/settings-menu-groups.test.cjs && node tests/pwa-chat-call-controls.test.cjs
+      - run: npm test
+      - run: npm run build
+      - name: Commit only the verified PWA changes to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "style(pwa): remove settings icon backgrounds"
+          git push origin HEAD:refs/heads/main
