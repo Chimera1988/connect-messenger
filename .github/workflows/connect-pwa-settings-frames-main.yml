@@ -1,0 +1,234 @@
+name: Connect PWA | Rounded settings panels on main
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-settings-frames-main.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-settings-frames-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+  CI: 'true'
+jobs:
+  verify-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium
+      - run: node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath())"
+      - name: Apply exact PWA patch
+        env:
+          CONNECT_PWA_PATCH: |2
+            diff --git a/app/liquid-glass.css b/app/liquid-glass.css
+            index 366181d4ed66c16b44550ca741de8f57732e8373..d0422526fa6a8a598e52f536321bf2097374d110 100644
+            --- a/app/liquid-glass.css
+            +++ b/app/liquid-glass.css
+            @@ -2621,6 +2621,7 @@
+             /* PWA primary tabs: dock-like endcaps, keeping adjoining rows joined. */
+             .connect-app[data-connect-pwa-list-parity="true"] {
+               --connect-pwa-frame-radius:32px;
+            +  --connect-pwa-pill-radius:999px;
+             }
+             .connect-app[data-connect-pwa-list-parity="true"] .main-view > .search-field,
+             .connect-app[data-connect-pwa-list-parity="true"] .settings-content > .settings-profile {
+            @@ -2640,6 +2641,34 @@
+               border-radius:inherit;
+             }
+             
+            +/* PWA settings: round controls without changing groups, colors or game playfields. */
+            +.connect-app[data-connect-pwa-list-parity="true"] .settings-content :is(
+            +  .logout-button, .settings-action, .theme-buttons button, .connect-cache-row button,
+            +  .connect-notifications button, .connect-notifications select,
+            +  .connect-usage-toolbar button, .connect-usage-limit select, .connect-usage-dashboard-link
+            +),
+            +.connect-app[data-connect-pwa-list-parity="true"] .simple-header:has(+ .settings-content) > .icon-btn,
+            +.connect-app[data-connect-pwa-list-parity="true"] .connect-minigames-root .connect-minigames-return > button {
+            +  border-radius:var(--connect-pwa-pill-radius);
+            +}
+            +.connect-app[data-connect-pwa-list-parity="true"] .settings-content :is(
+            +  .settings-group:not(.settings-menu), .connect-usage-summary, .connect-usage-panel
+            +),
+            +.connect-app[data-connect-pwa-list-parity="true"] .connect-minigames-list .connect-minigames-card {
+            +  border-radius:var(--connect-pwa-frame-radius);
+            +}
+            +.connect-app[data-connect-pwa-list-parity="true"] .settings-content :is(.connect-theme-choice, .connect-usage-totals > div) {
+            +  border-radius:24px;
+            +}
+            +.connect-app[data-connect-pwa-list-parity="true"] .settings-content .connect-theme-thumbnail {
+            +  border-radius:19px;
+            +}
+            +/* Admin invitation dialogs are siblings of the app shell; logged-out registration stays unchanged. */
+            +body:has(.connect-app[data-connect-pwa-list-parity="true"]) .connect-settings-invite {
+            +  --connect-invite-frame-radius:32px;
+            +  --connect-invite-control-radius:999px;
+            +}
+            +
+             /* CONNECT_PWA_DOCK_MOTION_NESTED_GESTURES_V1_20261114
+                Liquid-glass moving selection capsule, scoped to the PWA.
+                Only the highlight moves. All four buttons remain in place and clickable.
+            diff --git a/components/ConnectSonicRunner.tsx b/components/ConnectSonicRunner.tsx
+            index 672b66cf38055ca5d7501841fdfefcdddf54d5da..ea039b092eefeb8102dac88347966c0b7332d712 100644
+            --- a/components/ConnectSonicRunner.tsx
+            +++ b/components/ConnectSonicRunner.tsx
+            @@ -490,7 +490,7 @@ export default function ConnectSonicRunner() {
+                     margin: 14px 0 0 !important;
+                     padding: 0 14px !important;
+                     border: 1px solid var(--glass-stroke) !important;
+            -        border-radius: 22px !important;
+            +        border-radius: var(--connect-pwa-pill-radius,22px) !important;
+                     overflow: hidden;
+                     background: linear-gradient(130deg,
+                       color-mix(in srgb, var(--wave-secondary) 6%, rgba(107,141,183,.16)),
+            diff --git a/components/InvitationCodes.tsx b/components/InvitationCodes.tsx
+            index f61621880a771b07fc67aa4d1a55c75447a68d89..c5736ef4c56afc1355e4c858227ee4ffffbacbe3 100644
+            --- a/components/InvitationCodes.tsx
+            +++ b/components/InvitationCodes.tsx
+            @@ -10,9 +10,9 @@ const key=process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY||'';
+             let auth:SupabaseClient|null=null;
+             function client(){if(!auth&&url&&key)auth=createClient(url,key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false},global:{fetch:(input,init)=>{const raw=typeof input==='string'?input:input instanceof URL?input.toString():input.url;const proxied=typeof window!=='undefined'&&window.location.hostname==='connect-chat.duckdns.org'&&raw.startsWith(url+'/')?'/supabase'+raw.slice(url.length):raw;return fetch(proxied,init)}}});return auth;}
+             const panel:React.CSSProperties={position:'fixed',inset:0,zIndex:99999,background:'rgba(0,0,0,.8)',display:'flex',alignItems:'center',justifyContent:'center',padding:16};
+            -const card:React.CSSProperties={width:'100%',maxWidth:420,maxHeight:'85vh',overflowY:'auto',background:'#171c27',color:'#fff',borderRadius:18,padding:22,boxShadow:'0 12px 60px #0009'};
+            -const field:React.CSSProperties={display:'block',width:'100%',padding:13,borderRadius:10,background:'#262d3a',color:'#fff',border:'1px solid #454b59',fontSize:16,boxSizing:'border-box',margin:'12px 0'};
+            -const btn:React.CSSProperties={padding:'11px 15px',borderRadius:10,background:'#526bfa',border:0,color:'#fff',fontWeight:600,cursor:'pointer'};
+            +const card:React.CSSProperties={width:'100%',maxWidth:420,maxHeight:'85vh',overflowY:'auto',background:'#171c27',color:'#fff',borderRadius:'var(--connect-invite-frame-radius,18px)',padding:22,boxShadow:'0 12px 60px #0009'};
+            +const field:React.CSSProperties={display:'block',width:'100%',padding:13,borderRadius:'var(--connect-invite-control-radius,10px)',background:'#262d3a',color:'#fff',border:'1px solid #454b59',fontSize:16,boxSizing:'border-box',margin:'12px 0'};
+            +const btn:React.CSSProperties={padding:'11px 15px',borderRadius:'var(--connect-invite-control-radius,10px)',background:'#526bfa',border:0,color:'#fff',fontWeight:600,cursor:'pointer'};
+             export default function InvitationCodes(){
+              const [signed,setSigned]=useState(false),[admin,setAdmin]=useState(false),[open,setOpen]=useState(false),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[confirm,setConfirm]=useState(''),[code,setCode]=useState(''),[issued,setIssued]=useState(''),[invites,setInvites]=useState<Invite[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[mode,setMode]=useState<'normal'|'hidden'>('normal');
+              useEffect(()=>{const openInvites=()=>{if(!admin)return;setMode('normal');setIssued('');setOpen(true);setError('');void load()};window.addEventListener('connect:open-invitations',openInvites);return()=>window.removeEventListener('connect:open-invitations',openInvites)},[admin]);
+            @@ -27,7 +27,7 @@ export default function InvitationCodes(){
+              return <>
+             
+             
+            - {open&&<div style={panel}><div style={card} role="dialog" aria-modal="true" aria-label="Приглашения Connect"><button onClick={()=>setOpen(false)} style={{float:'right',...btn,background:'#343b4b',display:'inline-flex',alignItems:'center',gap:6}}>Закрыть <ConnectInterfaceIcon name="close" size={15}/></button>
+            + {open&&<div style={panel}><div style={card} role="dialog" className={signed?'connect-settings-invite':undefined} aria-modal="true" aria-label="Приглашения Connect"><button onClick={()=>setOpen(false)} style={{float:'right',...btn,background:'#343b4b',display:'inline-flex',alignItems:'center',gap:6}}>Закрыть <ConnectInterfaceIcon name="close" size={15}/></button>
+              <h2 style={{margin:'5px 0 20px'}}>{signed?(mode==='hidden'?'Коды для скрытых':'Приглашения'):'Регистрация по коду'}</h2>
+              {signed?<><p>{mode==='hidden'?'Этот код создаст скрытого участника. В его контактах будет только администратор.':'Создайте одноразовый код на 24 часа для email пользователя.'}</p><input style={field} type="email" placeholder="Email нового пользователя" value={email} onChange={e=>setEmail(e.target.value)}/><button style={btn} disabled={busy||!email.includes('@')} onClick={()=>void create()}>Создать код</button>{issued&&<><p>Код для передачи пользователю:</p><input style={field} readOnly value={issued}/><button style={btn} onClick={()=>void navigator.clipboard.writeText(issued)}>Скопировать</button> <button style={btn} onClick={()=>void(navigator.share?navigator.share({text:`Приглашение в Connect: ${issued}`}).catch(()=>{}):navigator.clipboard.writeText(issued))}>Поделиться</button></>}
+              <h3>Последние приглашения</h3>{invites.filter(x=>(x.invite_type||'normal')===mode).map(x=><div key={x.id} style={{padding:'10px 0',borderTop:'1px solid #343b4b',fontSize:13}}><div>{x.email}</div><div style={{opacity:.7}}>{x.redeemed_at?'Использован':x.revoked_at?'Отозван':new Date(x.expires_at)<new Date()?'Истёк':'Активен'} · до {new Date(x.expires_at).toLocaleString('ru-RU')}</div>{!x.redeemed_at&&!x.revoked_at&&new Date(x.expires_at)>new Date()&&<button style={{...btn,background:'#663b48',marginTop:5}} disabled={busy} onClick={()=>void revoke(x.id)}>Отозвать</button>}</div>)}</>:
+            diff --git a/package.json b/package.json
+            index 3d6ceb81e69053b08a9238e0fe99c595d0881438..561a24a995fc35daba710491e48cfed141df559e 100644
+            --- a/package.json
+            +++ b/package.json
+            @@ -7,7 +7,7 @@
+                 "build": "next build",
+                 "start": "next start",
+                 "typecheck": "tsc --noEmit",
+            -    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs"
+            +    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs"
+               },
+               "dependencies": {
+                 "@supabase/supabase-js": "2.57.0",
+            diff --git a/tests/pwa-settings-frames.test.cjs b/tests/pwa-settings-frames.test.cjs
+            new file mode 100644
+            index 0000000000000000000000000000000000000000..972192f48c77567eb894db34013013c848573705
+            --- /dev/null
+            +++ b/tests/pwa-settings-frames.test.cjs
+            @@ -0,0 +1,57 @@
+            +const assert = require('node:assert/strict');
+            +const {readFileSync} = require('node:fs');
+            +const {join} = require('node:path');
+            +const test = require('node:test');
+            +const {chromium} = require('playwright-core');
+            +const read = path => readFileSync(join(__dirname,'..',path),'utf8');
+            +
+            +test('PWA settings shortcuts and internal panels share the dock shape without changing native or game controls', async () => {
+            +  const css = [...read('app/layout.tsx').matchAll(/import '\.\/(.+\.css)';/g)]
+            +    .map(([,name])=>read('app/'+name)).join('\n');
+            +  const games = read('components/ConnectSonicRunner.tsx').match(/<style>\{\x60([\s\S]*?)\x60\}<\/style>/)?.[1];
+            +  assert.ok(games,'include the shortcut portal’s actual late-loading styles');
+            +  const html = `<div class="main-view">
+            +    <header class="simple-header"><button class="icon-btn">Назад</button></header>
+            +    <div class="settings-content">
+            +      <div class="settings-menu"><div class="connect-runner-settings-item"><button class="settings-menu-row">Если скучно</button></div></div>
+            +      <button class="logout-button">Выйти из аккаунта</button>
+            +      <div class="settings-group data-settings"><button class="settings-action">Экспорт</button>
+            +        <div class="connect-cache-row"><button>Очистить кеш</button></div>
+            +        <div class="connect-notifications"><select><option>Звук</option></select><button>Подключить</button></div>
+            +      </div>
+            +      <div class="theme-buttons"><button>Тёмная</button></div>
+            +      <button class="connect-theme-choice"><span class="connect-theme-thumbnail"></span>Волны</button>
+            +      <section class="connect-admin-usage"><div class="connect-usage-summary">Итого</div><div class="connect-usage-panel">
+            +        <div class="connect-usage-toolbar"><button>Обновить</button></div><div class="connect-usage-limit"><select><option>1 ГБ</option></select></div>
+            +      </div></section>
+            +    </div>
+            +    <section class="connect-minigames-root"><header class="connect-runner-head"><div class="connect-minigames-return"><button>К играм</button></div></header>
+            +      <div class="connect-minigames-list"><button class="connect-minigames-card">Соник</button></div>
+            +      <div class="connect-runner-actions"><button>Играть</button></div>
+            +    </section>
+            +  </div>`;
+            +  const browser = await chromium.launch({executablePath:process.env.CONNECT_CHROMIUM_PATH||undefined,args:['--no-sandbox']});
+            +  try {
+            +    for(const [width,theme] of [[320,'dark'],[390,'light']]) {
+            +      const page = await browser.newPage({viewport:{width,height:820},hasTouch:true,isMobile:true});
+            +      await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}\n${games}</style>
+            +        <main class="connect-app ${theme}" data-connect-pwa-list-parity="true" style="--accent:#198f78">${html}</main>
+            +        <div class="connect-settings-invite" style="border-radius:var(--connect-invite-frame-radius,18px)"><button style="border-radius:var(--connect-invite-control-radius,10px)">Закрыть</button></div>`);
+            +      const radius = selector=>page.locator(selector).evaluate(el=>parseFloat(getComputedStyle(el).borderTopLeftRadius));
+            +      for(const selector of ['.connect-runner-settings-item','.logout-button','.simple-header .icon-btn','.settings-action',
+            +        '.connect-cache-row button','.connect-notifications select','.connect-notifications button','.theme-buttons button',
+            +        '.connect-usage-toolbar button','.connect-usage-limit select','.connect-minigames-return button','.connect-settings-invite button'])
+            +        assert.equal(await radius(selector),999,selector);
+            +      for(const selector of ['.settings-group.data-settings','.connect-usage-summary','.connect-usage-panel','.connect-minigames-card','.connect-settings-invite'])
+            +        assert.equal(await radius(selector),32,selector);
+            +      assert.equal(await radius('.connect-theme-choice'),24);
+            +      assert.equal(await radius('.connect-runner-actions button'),15);
+            +      await page.locator('.connect-app').evaluate(el=>el.removeAttribute('data-connect-pwa-list-parity'));
+            +      assert.equal(await radius('.connect-runner-settings-item'),22);
+            +      assert.equal(await radius('.logout-button'),18);
+            +      assert.equal(await radius('.connect-settings-invite'),18);
+            +      assert.equal(await radius('.connect-minigames-card'),17);
+            +      await page.close();
+            +    }
+            +  } finally {await browser.close();}
+            +});
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/connect-pwa-settings-frames.patch"
+          printf '%s' "$CONNECT_PWA_PATCH" > "$patch"
+          echo "6fceb53ad0d60146d8408a705938a5ef0b9d39de772ff8dc5ea8c8b55e064697  $patch" | sha256sum --check
+          if ! git apply --reverse --check "$patch"; then
+            sha256sum --check <<'EXPECTED_BASE'
+          4f7170536478fe7ee7b6a4470163087b2c8e9ece3322e809834a1e3cab3ca95b  app/liquid-glass.css
+          58e3e3067077fd8033965c0545e344a66392b9f4d269233e68a32cc756ce5cec  components/ConnectSonicRunner.tsx
+          0b88a929961b6833d5970dd852b547deafadd3f41b49fdda0c30ddced9326717  components/InvitationCodes.tsx
+          9cb5a6122c25e90d515e2d038ce8ee9b86f30ced48bf95c401a6670d93f1e61e  package.json
+          EXPECTED_BASE
+            git apply --check --index "$patch"
+            git apply --index "$patch"
+          fi
+          sha256sum --check <<'EXPECTED_RESULT'
+          783e5c34327678590cf85a1b9030ac970ec4af0cf618512448c27ff3211764f3  app/liquid-glass.css
+          6ab264a4f9d7f81d260df3f5bad8d5de6e418278eda7cd830b666a4404064ff8  components/ConnectSonicRunner.tsx
+          4c132b90065b935ddea7c64ba2046ac9b7b7c2a6321560b6790f235a60c2be87  components/InvitationCodes.tsx
+          65984b2bdfc00e3d4c400bd1446b9a9f409e3f76f0d96c6d73150ae363c281b0  package.json
+          ae7f62cf9f8ddf2057c4862bc786a0c3c745ef77b467033cb71329a7aae449d5  tests/pwa-settings-frames.test.cjs
+          EXPECTED_RESULT
+          git diff --cached --check
+      - run: npm run typecheck
+      - run: node --test tests/pwa-settings-frames.test.cjs tests/pwa-tab-frames.test.cjs tests/pwa-settings-icons.test.cjs tests/settings-menu-groups.test.cjs tests/pwa-chat-call-controls.test.cjs
+      - run: npm test
+      - run: npm run build
+      - name: Commit only the verified PWA changes to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "style(pwa): round inner settings panels and actions"
+          git push origin HEAD:refs/heads/main
