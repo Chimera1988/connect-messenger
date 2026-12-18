@@ -2663,10 +2663,18 @@
 .connect-app[data-connect-pwa-list-parity="true"] .settings-content .connect-theme-thumbnail {
   border-radius:19px;
 }
+/* PWA settings glass keeps its inner edge without casting a halo into the gaps. */
+.connect-app[data-connect-pwa-list-parity="true"] .settings-content :is(
+  .settings-menu > div, .settings-profile, .settings-group:not(.settings-menu),
+  .logout-button, .settings-action
+) {
+  box-shadow:var(--v4-highlight);
+}
 /* Admin invitation dialogs are siblings of the app shell; logged-out registration stays unchanged. */
 body:has(.connect-app[data-connect-pwa-list-parity="true"]) .connect-settings-invite {
   --connect-invite-frame-radius:32px;
   --connect-invite-control-radius:999px;
+  --connect-invite-shadow:none;
 }
 
 /* CONNECT_PWA_DOCK_MOTION_NESTED_GESTURES_V1_20261114
