@@ -26,6 +26,7 @@ import ConnectHiddenMembers from '../components/ConnectHiddenMembers';
 import ConnectSplashScreen from '../components/ConnectSplashScreen';
 import ConnectProfileMedia, { type ProfileMediaKind } from '../components/ConnectProfileMedia';
 import ConnectGalleryViewer from '../components/ConnectGalleryViewer';
+import ConnectInterfaceIcon from '../components/ConnectInterfaceIcon';
 import { warmOwnProfileLibraries, warmPeerProfileLibraries } from '../lib/profile-media-index';
 import { ConnectMusicStatus } from '../components/ConnectMusicSystem';
 import { STICKER_PACKS, stickerFromBody, stickerBody, stickerUrl, type StickerPackId } from '../lib/stickers';
@@ -146,12 +147,12 @@ type IconName = 'chats' | 'contacts' | 'settings' | 'smile' | 'back' | 'search' 
   'edit' | 'copy' | 'trash' | 'close' | 'check' | 'moon' | 'sun' | 'logout' | 'shield' | 'info' | 'chevron' | 'arrow' | 'message' | 'camera' | 'user' | 'plus' | 'mic' | 'stop' | 'file' | 'play' | 'dots' | 'forward';
 
 function Icon({ name, size = 22, stroke = 1.9 }: { name: IconName; size?: number; stroke?: number }) {
+  if (name === 'back' || name === 'close') return <ConnectInterfaceIcon name={name} size={size}/>;
   const common = { fill: 'none', stroke: 'currentColor', strokeWidth: stroke, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
-  const paths: Record<IconName, React.ReactNode> = {
+  const paths: Record<Exclude<IconName,'back'|'close'>, React.ReactNode> = {
     chats: <><path d="M4.6 9.8c-1.7 1.5-2.3 3.9-1.5 6.1.3.8.7 1.4 1.2 2l-1 2.6 3.1-.9c1.1.5 2.2.6 3.3.5"/><path d="M12.7 3.3c4.2 0 7.6 3.3 7.6 7.4 0 1.5-.4 2.9-1.1 4.1l.9 3.5-3.5-1.1c-1.2.7-2.6 1.1-4 1.1-4.2 0-7.6-3.3-7.6-7.6s3.4-7.4 7.7-7.4Z"/></>,
     contacts: <><circle cx="7.7" cy="8.2" r="2.3"/><circle cx="16.2" cy="7.9" r="2.55"/><path d="M3.1 18.7v-.6c0-2.7 2.1-4.6 4.6-4.6 1.1 0 2.1.3 2.9.9"/><path d="M11.3 19.3v-.7c0-2.8 2.2-4.7 4.9-4.7s4.9 1.9 4.9 4.7v.7h-9.8Z"/></>,
     settings: <><path d="M10.4 2.4h3.2l.65 2.2c.64.2 1.25.46 1.8.78l2.1-.97 2.25 2.25-.98 2.08c.32.56.58 1.16.77 1.8l2.21.66v3.2l-2.21.65c-.19.65-.45 1.25-.77 1.81l.98 2.08-2.25 2.25-2.1-.97c-.55.32-1.16.58-1.8.77l-.65 2.21h-3.2l-.65-2.21c-.64-.19-1.25-.45-1.81-.77l-2.08.97-2.25-2.25.97-2.08c-.32-.56-.58-1.16-.77-1.81l-2.21-.65v-3.2l2.21-.66c.19-.64.45-1.24.77-1.8l-.97-2.08 2.25-2.25 2.08.97c.56-.32 1.17-.58 1.81-.78z"/><circle cx="12" cy="12.8" r="2.9"/></>,
-    back: <path d="m14.7 5-7 7 7 7"/>,
     search: <><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.3 15.3 5 5"/></>,
     write: <><path d="M11 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="m12 12 8-8a2.1 2.1 0 0 0-3-3l-8 8-.8 3.8z"/></>,
     send: <><path d="m3.2 3.7 17.5 8.3-17.5 8.3 2.6-8.3z"/><path d="M5.8 12H20"/></>,
@@ -159,7 +160,6 @@ function Icon({ name, size = 22, stroke = 1.9 }: { name: IconName; size?: number
     edit: <><path d="M11 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="m12 12 8-8a2.1 2.1 0 0 0-3-3l-8 8-.8 3.8z"/></>,
     copy: <><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/></>,
     trash: <><path d="M4 7h16M9 7V4h6v3M6.5 7l.8 13h9.4l.8-13"/><path d="M10 11v6m4-6v6"/></>,
-    close: <path d="M5 5 19 19M19 5 5 19"/>,
     check: <path d="m4 12 5.5 5.5L20 6"/>,
     moon: <path d="M20.4 15.8A8.7 8.7 0 0 1 8.2 3.6 8.7 8.7 0 1 0 20.4 15.8Z"/>,
     sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></>,
@@ -472,7 +472,7 @@ function PendingAttachment({file,onRemove}:{file:File;onRemove:()=>void}){
   return <div className="connect-album-preview">
     {url?(file.type.startsWith('image/')?<img src={url} alt={file.name}/>:<video src={url} muted playsInline preload="metadata"/>):<span className="connect-file-placeholder">📎</span>}
     <span className="connect-album-filename" title={file.name}>{file.name}</span>
-    <button type="button" onClick={onRemove} aria-label={`Убрать ${file.name}`}>×</button>
+    <button type="button" onClick={onRemove} aria-label={`Убрать ${file.name}`}><ConnectInterfaceIcon name="close" size={15}/></button>
   </div>;
 }
 
@@ -792,11 +792,7 @@ function useVisibleVideo(ref:{current:HTMLVideoElement|null},src:string,userPaus
 
 // Connect inline autoplay video and separate audio controls v1
 function ConnectSoundGlyph({muted}:{muted:boolean}) {
-  return <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none"
-      stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M4 9h4l4-3v12l-4-3H4z"/>
-    {muted ? <path d="m16 9 5 6m0-6-5 6"/> : <><path d="M16 9c1.5 1.1 1.5 4.9 0 6"/><path d="M19 6c3.5 3 3.5 9 0 12"/></>}
-  </svg>;
+  return <ConnectInterfaceIcon name={muted ? 'sound-off' : 'sound'} size={19}/>;
 }
 
 function ConnectInlineAutoplayVideo({src,path,onOpen}:{src:string;path:string;onOpen:()=>void}) {
@@ -907,7 +903,7 @@ function VideoNoteBubble({src,name,path,sentAt,mine,delivered,read}:{src:string;
         {duration>0&&<span className="connect-v4-note-length">{Math.floor(duration/60)}:{String(Math.floor(duration%60)).padStart(2,'0')}</span>}
       </div>
       {expanded&&<button type="button" className="connect-v4-note-close connect-v5-note-close" aria-label="Свернуть видеокружок" onClick={closeNote}>
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+        <ConnectInterfaceIcon name="close" size={17}/>
       </button>}
       <button type="button" className="connect-v4-note-sound connect-v5-note-sound" aria-label={muted?'Включить звук видеокружка':'Выключить звук видеокружка'}
         title={muted?'Включить звук':'Выключить звук'} onClick={event=>{
@@ -1038,7 +1034,7 @@ function VideoNoteRecorder({onClose,onSend,onRecordingChange}:{onClose:()=>void;
   function cancel(){onRecordingChange(false);onClose()}
   return <div className="connect-vnote-backdrop" role="dialog" aria-modal="true" aria-label="Запись видеокружка">
     <div className="connect-vnote-panel">
-      <div className="connect-vnote-header"><strong>Видеокружок</strong><button type="button" onClick={cancel} aria-label="Закрыть">✕</button></div>
+      <div className="connect-vnote-header"><strong>Видеокружок</strong><button type="button" onClick={cancel} aria-label="Закрыть"><ConnectInterfaceIcon name="close" size={17}/></button></div>
       <div className={'connect-vnote-preview'+(phase==='recording'?' is-recording':'')}>
         <video ref={live} autoPlay muted playsInline style={{display:preview?'none':undefined}}/>
         {preview&&<video src={preview} controls playsInline preload="auto"/>}

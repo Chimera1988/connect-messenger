@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import ConnectInterfaceIcon from './ConnectInterfaceIcon';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 type Invite = { id:string;email:string;created_at:string;expires_at:string;redeemed_at:string|null;revoked_at:string|null;invite_type:'normal'|'hidden' };
@@ -26,7 +27,7 @@ export default function InvitationCodes(){
  return <>
 
 
- {open&&<div style={panel}><div style={card} role="dialog" aria-modal="true" aria-label="Приглашения Connect"><button onClick={()=>setOpen(false)} style={{float:'right',...btn,background:'#343b4b'}}>Закрыть ×</button>
+ {open&&<div style={panel}><div style={card} role="dialog" aria-modal="true" aria-label="Приглашения Connect"><button onClick={()=>setOpen(false)} style={{float:'right',...btn,background:'#343b4b',display:'inline-flex',alignItems:'center',gap:6}}>Закрыть <ConnectInterfaceIcon name="close" size={15}/></button>
  <h2 style={{margin:'5px 0 20px'}}>{signed?(mode==='hidden'?'Коды для скрытых':'Приглашения'):'Регистрация по коду'}</h2>
  {signed?<><p>{mode==='hidden'?'Этот код создаст скрытого участника. В его контактах будет только администратор.':'Создайте одноразовый код на 24 часа для email пользователя.'}</p><input style={field} type="email" placeholder="Email нового пользователя" value={email} onChange={e=>setEmail(e.target.value)}/><button style={btn} disabled={busy||!email.includes('@')} onClick={()=>void create()}>Создать код</button>{issued&&<><p>Код для передачи пользователю:</p><input style={field} readOnly value={issued}/><button style={btn} onClick={()=>void navigator.clipboard.writeText(issued)}>Скопировать</button> <button style={btn} onClick={()=>void(navigator.share?navigator.share({text:`Приглашение в Connect: ${issued}`}).catch(()=>{}):navigator.clipboard.writeText(issued))}>Поделиться</button></>}
  <h3>Последние приглашения</h3>{invites.filter(x=>(x.invite_type||'normal')===mode).map(x=><div key={x.id} style={{padding:'10px 0',borderTop:'1px solid #343b4b',fontSize:13}}><div>{x.email}</div><div style={{opacity:.7}}>{x.redeemed_at?'Использован':x.revoked_at?'Отозван':new Date(x.expires_at)<new Date()?'Истёк':'Активен'} · до {new Date(x.expires_at).toLocaleString('ru-RU')}</div>{!x.redeemed_at&&!x.revoked_at&&new Date(x.expires_at)>new Date()&&<button style={{...btn,background:'#663b48',marginTop:5}} disabled={busy} onClick={()=>void revoke(x.id)}>Отозвать</button>}</div>)}</>:
