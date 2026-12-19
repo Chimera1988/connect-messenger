@@ -33,8 +33,7 @@ jobs:
           git merge-base --is-ancestor "$pilot" HEAD
           git revert --no-commit "$pilot"
           git diff --cached --check
-          diff <(printf '%s
-' app/connect-alina-pilot.css app/layout.tsx app/page.tsx components/ConnectAlinaPilot.tsx lib/alina-pilot-ui.ts package.json sql/connect_alina_pilot.sql tests/connect-alina-pilot.test.cjs tests/pwa-alina-pilot.test.cjs) <(git diff --cached --name-only)
+          diff <(printf '%s\n' app/connect-alina-pilot.css app/layout.tsx app/page.tsx components/ConnectAlinaPilot.tsx lib/alina-pilot-ui.ts package.json sql/connect_alina_pilot.sql tests/connect-alina-pilot.test.cjs tests/pwa-alina-pilot.test.cjs) <(git diff --cached --name-only)
           if git grep -n -E 'ConnectAlinaPilot|connect_alina_pilot' -- app components lib; then exit 1; fi
       - uses: actions/setup-node@v4
         with:
