@@ -17,6 +17,7 @@ import { readChatHistory, prewarmChatHistory, readOlderChatHistory, readNewerCha
 import {compareChatMessages,chatTimeKey} from '../lib/chat-order';
 import { makePhotoPreview, photoPreviewPath, supportsPhotoPreview } from '../lib/chat-thumbnails';
 import { chatDeadline, missingPhotoThumbnail, takeUnknownChatStickers } from '../lib/chat-recovery';
+import { localDiagnostics, requestOperation, traceDiagnostic } from '../lib/chat-diagnostics';
 import { connectOptimizeMedia } from '../lib/connect-media-optimizer'; // CONNECT_PWA_SAFE_MEDIA_OPTIMIZATION_V1_20261115
 import { prepareStickerFile } from '../lib/sticker-webp'; // CONNECT_PWA_STICKER_WEBP_EDITOR_20261115
 import { convertStickerWebpOnServer } from '../lib/sticker-webp-transport'; // CONNECT_PWA_STICKER_BINARY_TRANSPORT_FIX4_20261115
@@ -59,7 +60,9 @@ const supabaseFetch: typeof fetch = (input, init) => {
     path.startsWith('/storage/v1/object/')?(path.endsWith('__thumb.webp')?8000:45000):
     /^(?:\/rest\/v1\/(?:messages|conversation_user_state)(?:\/|$)|\/auth\/v1\/)/.test(path)?15000:0;
   if(!limit)return fetch(target,init);
-  return chatDeadline(signal=>fetch(target,{...init,signal}),limit,init?.signal??(target instanceof Request?target.signal:undefined));
+  const request=()=>chatDeadline(signal=>fetch(target,{...init,signal}),limit,init?.signal??(target instanceof Request?target.signal:undefined));
+  const operation=requestOperation(path,init?.method??(target instanceof Request?target.method:'GET'));
+  return operation&&!isNativeMediaRuntime()?traceDiagnostic(operation,request):request();
 };
 // Signed media URLs are used directly by <img>, <audio>, <video> and fetch().
 // The SDK custom fetch cannot intercept those browser requests, so route them
@@ -124,7 +127,7 @@ const MESSAGE_COLUMNS = 'id,conversation_id,sender_id,body,created_at,edited_at,
 // CONNECT_PWA_INSTANT_CACHE_V3_20261111
 
 type Tab = 'chats' | 'contacts' | 'settings';
-type SettingsPage = 'home' | 'appearance' | 'notifications' | 'stickers' | 'members' | 'usage' | 'data' | 'privacy' | 'about';
+type SettingsPage = 'home' | 'appearance' | 'notifications' | 'stickers' | 'members' | 'usage' | 'data' | 'privacy' | 'about' | 'diagnostics';
 type VisualScene = 'waves' | 'aurora' | 'moon' | 'sunset' | 'lagoon' | 'nebula' | 'minimal';
 const VISUAL_SCENES: ReadonlyArray<{ id: VisualScene; title: string; description: string }> = [
   { id: 'waves', title: 'Волны', description: 'Текущая тема' },
@@ -155,7 +158,7 @@ function isPlayableAudioFile(m: Message): boolean {
 type ChatReadingEntry = { chatId: string; readAt: string; firstUnreadId: string | null; anchorId: string | null };
 type Gesture = { id: string; x: number; y: number; dx: number; dy: number; timer: number | null; opened: boolean };
 type IconName = 'chats' | 'contacts' | 'settings' | 'smile' | 'back' | 'search' | 'write' | 'send' | 'reply' |
-  'edit' | 'copy' | 'trash' | 'close' | 'check' | 'moon' | 'sun' | 'logout' | 'shield' | 'info' | 'chevron' | 'arrow' | 'message' | 'camera' | 'user' | 'plus' | 'mic' | 'stop' | 'file' | 'play' | 'dots' | 'forward' | 'bell' | 'database' | 'archive';
+  'edit' | 'copy' | 'trash' | 'close' | 'check' | 'moon' | 'sun' | 'logout' | 'shield' | 'info' | 'chevron' | 'arrow' | 'message' | 'camera' | 'user' | 'plus' | 'mic' | 'stop' | 'file' | 'play' | 'dots' | 'forward' | 'bell' | 'database' | 'archive' | 'pulse';
 
 const PWA_SETTINGS_ICON_OVERRIDES: Partial<Record<SettingsPage, IconName>> = {
   stickers: 'smile',
@@ -186,6 +189,7 @@ function Icon({ name, size = 22, stroke = 1.9 }: { name: IconName; size?: number
     info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></>,
     bell: <><path d="M18 9a6 6 0 0 0-12 0c0 5-1.6 6.6-2.5 8h17C19.6 15.6 18 14 18 9Z"/><path d="M10 20a2 2 0 0 0 4 0"/></>,
     database: <><ellipse cx="12" cy="5.6" rx="8" ry="3.1"/><path d="M4 5.6v12.8c0 1.7 3.6 3.1 8 3.1s8-1.4 8-3.1V5.6M4 12c0 1.7 3.6 3.1 8 3.1s8-1.4 8-3.1"/></>,
+    pulse: <><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M5.5 12h3l2-4 3 8 2-4h3"/></>,
     archive: <><rect x="3" y="4" width="18" height="4.5" rx="1"/><path d="M5 8.5v10a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5v-10M10 12.5h4"/></>,
     chevron: <path d="m9 5 7 7-7 7"/>,
     arrow: <path d="m5 12 14 0m-6-6 6 6-6 6"/>,
@@ -1096,6 +1100,34 @@ function connectAllowHistorySwipe(current: ConnectGestureView | undefined, targe
   // A conversation is the only full-screen root child with a back edge gesture.
   if (current.chat) return direction === -1 && !target.chat;
   return false;
+}
+
+function DiagnosticsSettings(){
+  const [entries,setEntries]=useState(()=>localDiagnostics.read());
+  const [feedback,setFeedback]=useState('');
+  const [showReport,setShowReport]=useState(false);
+  const names={history:'Загрузка чата',sync:'Синхронизация',send:'Отправка сообщения',auth:'Проверка входа',
+    'media-link':'Запрос ссылки на медиа','media-read':'Чтение медиа','media-upload':'Отправка медиа',thumbnail:'Миниатюра'};
+  const issues={timeout:'Таймаут',network:'Сетевая ошибка',http:'Ответ сервера'};
+  const lines=entries.map(e=>new Date(e.at).toISOString()+' · '+names[e.operation]+' · '+issues[e.issue]+(e.status?' '+e.status:'')+' · '+e.ms+' мс');
+  const copy=async()=>{
+    try{await navigator.clipboard.writeText(['Connect PWA · Диагностика · UTC',...lines].join('\n'));setFeedback('Журнал скопирован');}
+    catch{setShowReport(true);setFeedback('Выдели текст журнала и скопируй вручную.');}
+  };
+  return <section className="settings-group data-settings">
+    <strong>Сбои соединения</strong>
+    <p className="settings-hint">До 40 записей за последние сутки. Только время, тип запроса, длительность и ошибка. Сообщения и файлы не записываются. Журнал остаётся на устройстве.</p>
+    <button type="button" className="settings-action secondary" onClick={()=>{setEntries(localDiagnostics.read());setFeedback('Журнал обновлён');}}>Обновить журнал</button>
+    {entries.length===0?<p className="settings-hint">Записей пока нет.</p>:<>
+      <button type="button" className="settings-action" onClick={()=>void copy()}>Скопировать журнал</button>
+      <button type="button" className="settings-action secondary" onClick={()=>{if(localDiagnostics.clear()){setEntries([]);setShowReport(false);setFeedback('Журнал очищен');}else setFeedback('Не удалось очистить журнал');}}>Очистить журнал</button>
+      {showReport&&<textarea readOnly aria-label="Текст журнала" rows={6} value={lines.join('\n')} style={{width:'100%'}}/>}
+      <ul className="settings-hint" style={{paddingInlineStart:20}}>{entries.map((e,i)=><li key={e.at+'-'+i}>
+        {new Date(e.at).toLocaleTimeString('ru-RU')} · {names[e.operation]} · {issues[e.issue]}{e.status?' '+e.status:''} · {e.ms} мс
+      </li>)}</ul>
+    </>}
+    {feedback&&<p role="status" className="settings-hint">{feedback}</p>}
+  </section>;
 }
 
 export default function Home() {
@@ -2170,7 +2202,7 @@ export default function Home() {
       if (firstLoad) firstLoadPending = true;
       try {
       const [messageResult, entryStateResult] = await Promise.all([
-        (()=>{let query=supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null);const upper=historyNewest.current;if(!firstLoad&&historyNewer.current&&upper)query=query.or(`created_at.lt.${upper.created_at},and(created_at.eq.${upper.created_at},id.lte.${upper.id})`);return chatDeadline(signal=>query.order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200).abortSignal(signal));})(),
+        (()=>{let query=supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null);const upper=historyNewest.current;if(!firstLoad&&historyNewer.current&&upper)query=query.or(`created_at.lt.${upper.created_at},and(created_at.eq.${upper.created_at},id.lte.${upper.id})`);const run=()=>chatDeadline(signal=>query.order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200).abortSignal(signal));return isNativeMediaRuntime()?run():traceDiagnostic('history',run);})(),
         firstLoad ? chatDeadline(signal=>supabase.from('conversation_user_state').select('last_read_at')
           .eq('conversation_id', id).eq('user_id', user.id).abortSignal(signal).maybeSingle()) : Promise.resolve(null),
       ]);
@@ -2893,7 +2925,8 @@ const currentName = selected?.other?.display_name || 'Собеседник';
     requestAnimationFrame(()=>{const el=scrollRef.current;if(el&&activeChat===chat)el.scrollTop=el.scrollHeight;});
     let m:Message;
     try {
-      const {data,error}=await chatDeadline(signal=>supabase.from('messages').insert({conversation_id:chat,sender_id:user.id,body,reply_to:reply}).select(MESSAGE_COLUMNS).abortSignal(signal).single());
+      const run=()=>chatDeadline(signal=>supabase.from('messages').insert({conversation_id:chat,sender_id:user.id,body,reply_to:reply}).select(MESSAGE_COLUMNS).abortSignal(signal).single());
+      const {data,error}=await (isNativeMediaRuntime()?run():traceDiagnostic('send',run));
       if(error||!data)throw error||Error('Не удалось отправить');
       m=data as Message;
     } catch(error) {
@@ -3757,12 +3790,12 @@ const currentName = selected?.other?.display_name || 'Собеседник';
                 </div>
               </>}
               {tab === 'settings' && <>
-                <header className="simple-header">{settingsPage!=='home' && <button type="button" className="icon-btn" onClick={()=>setSettingsPage('home')} aria-label="Назад"><Icon name="back" size={24}/></button>}<h1>{({home:'Настройки',appearance:'Оформление',notifications:'Уведомления',stickers:'Стикеры',members:'Участники',usage:'Хранилище и трафик',data:'Данные',privacy:'Приватность',about:'О приложении'} as Record<SettingsPage,string>)[settingsPage]}</h1></header>
+                <header className="simple-header">{settingsPage!=='home' && <button type="button" className="icon-btn" onClick={()=>setSettingsPage('home')} aria-label="Назад"><Icon name="back" size={24}/></button>}<h1>{({home:'Настройки',appearance:'Оформление',notifications:'Уведомления',stickers:'Стикеры',members:'Участники',usage:'Хранилище и трафик',data:'Данные',privacy:'Приватность',about:'О приложении',diagnostics:'Диагностика'} as Record<SettingsPage,string>)[settingsPage]}</h1></header>
                 <div className="scroll-content settings-content">
                   {settingsPage==='home' && <>
                     <button type="button" className="settings-profile" onClick={()=>showProfile(user.id)}><Avatar size="lg" name={ownProfile?.display_name||'Мой профиль'} id={user.id} url={avatarUrls[user.id]}/><div><strong>{ownProfile?.display_name||'Мой профиль'}</strong><span>{ownProfile?.bio||user.email}</span></div><Icon name="chevron" size={19}/></button>
                     <div className="settings-group settings-menu">
-                      {([{id:'appearance',icon:'sun',title:'Оформление',subtitle:'Тема, цвет и фон чатов'},{id:'stickers',icon:'message',title:'Стикеры',subtitle:'Наборы и избранное'},...(admin?[{id:'members' as SettingsPage,icon:'contacts' as IconName,title:'Управление участниками',subtitle:'Приглашения в Connect'},{id:'usage' as SettingsPage,icon:'file' as IconName,title:'Хранилище и трафик',subtitle:'Статистика Supabase'}]:[]),{id:'notifications',icon:'info',title:'Уведомления',subtitle:'Звуки и push-уведомления'},{id:'data',icon:'file',title:'Данные и хранилище',subtitle:'Экспорт и очистка'},{id:'privacy',icon:'shield',title:'Приватность',subtitle:'Безопасность переписок'},{id:'about',icon:'info',title:'О приложении',subtitle:'Версия и разработчики'}] as {id:SettingsPage;icon:IconName;title:string;subtitle:string}[]).map((item,i,items)=><div key={item.id} className={settingsMenuSegmentClasses(items,i)}>{i>0&&<div className="setting-divider"/>}<button type="button" className="settings-menu-row" onClick={()=>setSettingsPage(item.id)}><span className="setting-icon"><Icon name={isNativeMediaRuntime() ? item.icon : (PWA_SETTINGS_ICON_OVERRIDES[item.id] ?? item.icon)} size={19}/></span><span><strong>{item.title}</strong><small>{item.subtitle}</small></span><Icon name="chevron" size={19}/></button></div>)}
+                      {([{id:'appearance',icon:'sun',title:'Оформление',subtitle:'Тема, цвет и фон чатов'},{id:'stickers',icon:'message',title:'Стикеры',subtitle:'Наборы и избранное'},...(admin?[{id:'members' as SettingsPage,icon:'contacts' as IconName,title:'Управление участниками',subtitle:'Приглашения в Connect'},{id:'usage' as SettingsPage,icon:'file' as IconName,title:'Хранилище и трафик',subtitle:'Статистика Supabase'}]:[]),{id:'notifications',icon:'info',title:'Уведомления',subtitle:'Звуки и push-уведомления'},{id:'data',icon:'file',title:'Данные и хранилище',subtitle:'Экспорт и очистка'},{id:'privacy',icon:'shield',title:'Приватность',subtitle:'Безопасность переписок'},...(!isNativeMediaRuntime()?[{id:'diagnostics',icon:'pulse',title:'Диагностика',subtitle:'Журнал сбоев соединения'}]:[]),{id:'about',icon:'info',title:'О приложении',subtitle:'Версия и разработчики'}] as {id:SettingsPage;icon:IconName;title:string;subtitle:string}[]).map((item,i,items)=><div key={item.id} className={settingsMenuSegmentClasses(items,i)}>{i>0&&<div className="setting-divider"/>}<button type="button" className="settings-menu-row" onClick={()=>setSettingsPage(item.id)}><span className="setting-icon"><Icon name={isNativeMediaRuntime() ? item.icon : (PWA_SETTINGS_ICON_OVERRIDES[item.id] ?? item.icon)} size={19}/></span><span><strong>{item.title}</strong><small>{item.subtitle}</small></span><Icon name="chevron" size={19}/></button></div>)}
                     </div><button type="button" className="logout-button" onClick={()=>void logout()}><Icon name="logout" size={20}/> Выйти из аккаунта</button>
                   </>}
                   {settingsPage==='appearance' && <>
@@ -3836,6 +3869,7 @@ const currentName = selected?.other?.display_name || 'Собеседник';
                   {settingsPage==='members' && admin && <div className="settings-group data-settings"><strong>Приглашения</strong><p className="settings-hint">Создавайте одноразовые коды для новых участников. Код действует 24 часа.</p><button type="button" className="settings-action" onClick={()=>window.dispatchEvent(new Event('connect:open-invitations'))}>Коды приглашений</button><button type="button" className="settings-action" onClick={()=>window.dispatchEvent(new Event('connect:open-hidden-invitations'))}>Коды для скрытых</button><div style={{marginTop:20}}><ConnectHiddenMembers request={authenticatedRequest} onChanged={()=>void loadDirectory()}/></div></div>}
                   {settingsPage==='data' && <><CacheSettings userId={user.id}/><div className="settings-group data-settings"><strong>Локальные данные</strong><p className="settings-hint">Сбросит тему, цвет, фон и настройки стикеров на этом устройстве. Переписки, файлы и голосовые на сервере останутся.</p><button type="button" className="settings-action secondary" onClick={clearLocalPreferences}>Очистить локальные настройки</button></div><div className="settings-group data-settings"><strong>Экспорт переписки</strong><p className="settings-hint">Экспорт всех доступных переписок в JSON (до 50 000 сообщений). Файлы вложений в архив не входят.</p><button type="button" className="settings-action" disabled={busy||conversations.length===0} onClick={()=>void exportChats()}>Экспортировать переписки</button></div></>}
                   {settingsPage==='privacy' && <><div className="settings-group data-settings"><strong>Личные переписки</strong><p className="settings-hint">Сообщения доступны участникам диалога в рамках настроенных правил доступа. Это не означает сквозное шифрование.</p></div><div className="settings-group data-settings"><strong>Удаление аккаунта</strong><p className="settings-hint">Учётная запись и личные данные будут удалены. Отправленные сообщения останутся у собеседников от имени «Удалённый пользователь».</p><button type="button" className="settings-action secondary" disabled={busy} onClick={()=>void deleteMyAccount()}>Удалить аккаунт навсегда</button></div></>}
+                  {settingsPage==='diagnostics' && !isNativeMediaRuntime() && <DiagnosticsSettings/>}
                   {settingsPage==='about' && <div className="settings-group data-settings"><strong>Connect Messenger</strong><p>Версия 3.0</p><p><strong>Разработчики: Алина и Кирилл</strong></p><p className="settings-hint">Мессенджер для личного общения.</p></div>}
                 </div>
               </>}
