@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { pwaSupabaseRequestInit } from '../lib/pwa-supabase-client-info';
 import ConnectAudioCalls, { ConnectCallButton } from './ConnectAudioCalls';
 
 type ChatMatch = { conversationId: string; peerId: string; peerName: string };
@@ -20,7 +21,7 @@ const bridgeFetch: typeof fetch = (input, init) => {
   const target = shouldProxy && original.startsWith(supabaseUrl + '/')
     ? window.location.origin + '/supabase/' + original.slice(supabaseUrl.length + 1)
     : original;
-  return fetch(input instanceof Request ? new Request(target, input) : target, init);
+  return fetch(input instanceof Request ? new Request(target, input) : target, pwaSupabaseRequestInit(input,init,supabaseUrl));
 };
 
 function readChatHeader(): { root: Element | null; header: Element | null; name: string } {

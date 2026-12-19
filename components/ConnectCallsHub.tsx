@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { chatDeadline } from '../lib/chat-recovery';
 import { createPortal } from 'react-dom';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { pwaSupabaseRequestInit } from '../lib/pwa-supabase-client-info';
 import ConnectCallAvatar, { loadCallAvatarUrls } from './ConnectCallAvatar';
 
 type CallStatus = 'ringing' | 'active' | 'ended' | 'declined' | 'missed' | 'busy' | 'failed';
@@ -30,7 +31,7 @@ const proxyFetch: typeof fetch = (input, init) => {
   const target = proxy && url.startsWith(supabaseUrl + '/')
     ? window.location.origin + '/supabase/' + url.slice(supabaseUrl.length + 1)
     : url;
-  return fetch(input instanceof Request ? new Request(target, input) : target, init);
+  return fetch(input instanceof Request ? new Request(target, input) : target, pwaSupabaseRequestInit(input,init,supabaseUrl));
 };
 
 function CallIcon({ outgoing = false, size = 24 }: { outgoing?: boolean; size?: number }) {

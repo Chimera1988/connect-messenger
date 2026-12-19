@@ -40,6 +40,7 @@ import {useMessageReactions} from '../lib/use-message-reactions';
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createClient, type User } from '@supabase/supabase-js';
+import { pwaSupabaseRequestInit } from '../lib/pwa-supabase-client-info';
 import * as tus from 'tus-js-client';
 import type { FormEvent, TouchEvent, KeyboardEvent as ReactKeyboardEvent, CSSProperties } from 'react';
 
@@ -60,8 +61,9 @@ const supabaseFetch: typeof fetch = (input, init) => {
   const limit=path.startsWith('/storage/v1/object/sign/')?10000:
     path.startsWith('/storage/v1/object/')?(path.endsWith('__thumb.webp')?8000:45000):
     /^(?:\/rest\/v1\/(?:messages|conversation_user_state)(?:\/|$)|\/auth\/v1\/)/.test(path)?15000:0;
-  if(!limit)return fetch(target,init);
-  const request=()=>chatDeadline(signal=>fetch(target,{...init,signal}),limit,init?.signal??(target instanceof Request?target.signal:undefined));
+  const taggedInit=pwaSupabaseRequestInit(input,init,supabaseUrl);
+  if(!limit)return fetch(target,taggedInit);
+  const request=()=>chatDeadline(signal=>fetch(target,{...taggedInit,signal}),limit,init?.signal??(target instanceof Request?target.signal:undefined));
   const operation=requestOperation(path,init?.method??(target instanceof Request?target.method:'GET'));
   return operation&&!isNativeMediaRuntime()?traceDiagnostic(operation,request):request();
 };
