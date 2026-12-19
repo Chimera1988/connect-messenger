@@ -15,6 +15,7 @@ import {readChatWave, rememberChatWave, prewarmChatWave, getHotChatPoster, remem
 import { prefetchCachedMedia, prefetchChatAudio, prefetchStickerWebp } from '../lib/media-cache'; // CONNECT_PWA_CHAT_SPEED_STICKER_VOICE_V1_20261115
 import { readChatHistory, prewarmChatHistory, readOlderChatHistory, readNewerChatHistory, writeChatHistory, wipeChatHistory, dropCachedMessage, dropCachedMessageById, wipeUserHistory } from '../lib/chat-history-cache';
 import {compareChatMessages,chatTimeKey} from '../lib/chat-order';
+import {claimQueuedVoice,playNextQueuedVoice,queuedVoiceAudio,registerQueuedVoice,releaseQueuedVoice,stopQueuedVoice} from '../lib/pwa-voice-queue';
 import { makePhotoPreview, photoPreviewPath, supportsPhotoPreview } from '../lib/chat-thumbnails';
 import { chatDeadline, missingPhotoThumbnail, takeUnknownChatStickers } from '../lib/chat-recovery';
 import { localDiagnostics, requestOperation, traceDiagnostic } from '../lib/chat-diagnostics';
@@ -275,10 +276,14 @@ function voiceTime(seconds: number) {
 }
 
 const voiceWaveformCache = new Map<string, {bars:number[];duration:number}>();
-const VoicePlayer = memo(function VoicePlayer({ src, path, byteSize, sentAt, mine, delivered, read, fileName, onSave }: { src:string;path:string;byteSize?:number;sentAt:string;mine:boolean;delivered:boolean;read:boolean;fileName?:string;onSave?:()=>void }) {
+const VoicePlayer = memo(function VoicePlayer({ src, path, byteSize, sentAt, mine, delivered, read, fileName, onSave, voiceNote }: { voiceNote?:boolean;src:string;path:string;byteSize?:number;sentAt:string;mine:boolean;delivered:boolean;read:boolean;fileName?:string;onSave?:()=>void }) {
   const waveOwner=mediaCacheOwner();
   const savedWave=readChatWave(waveOwner,path);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const queueNode=useRef<HTMLDivElement|null>(null);
+  const voiceAttempt=useRef(0);
+  const queuedVoice=Boolean(voiceNote&&!isNativeMediaRuntime());
+  const playbackAudio=()=>queuedVoice?queuedVoiceAudio(queueNode.current):audioRef.current;
   const [playing, setPlaying] = useState(false);
   const [duration, setDuration] = useState(()=>savedWave?.duration||0);
   const [position, setPosition] = useState(0);
@@ -342,10 +347,32 @@ const VoicePlayer = memo(function VoicePlayer({ src, path, byteSize, sentAt, min
     return()=>{disposed=true;observer.disconnect();window.removeEventListener('connect:chat-wave',updated);};
   }, [src,path,waveOwner,byteSize]);
 
-  async function toggle() {
-    const audio=audioRef.current;
-    if(!audio||buffering)return;
-    if(!audio.paused){audio.pause();return;}
+  async function toggle(auto=false) {
+    const node=queueNode.current;
+    const existing=playbackAudio();
+    if(buffering||(!queuedVoice&&!existing)||(queuedVoice&&!node))return;
+    if(existing&&!existing.paused){if(!auto)existing.pause();return;}
+    if(!queuedVoice)stopQueuedVoice();
+    const updateDuration=()=>{
+      const d=playbackAudio()?.duration;
+      if(d!==undefined&&Number.isFinite(d))setDuration(d);
+    };
+    const audio=existing||(node&&claimQueuedVoice(node,{
+      loadedmetadata:updateDuration,
+      durationchange:updateDuration,
+      timeupdate:()=>setPosition(playbackAudio()?.currentTime||0),
+      play:()=>{if(!playbackAudio()?.paused){setPlaying(true);setError(false);setBuffering(false);}},
+      pause:()=>{if(playbackAudio()?.paused)setPlaying(false);},
+      ended:()=>{
+        if(!playbackAudio()?.ended)return;
+        setPlaying(false);setPosition(0);
+        playNextQueuedVoice(node);
+      },
+      error:()=>{if(playbackAudio()?.error){setError(true);setBuffering(false);}},
+    },()=>{voiceAttempt.current++;setPlaying(false);setPosition(0);setBuffering(false);}));
+    if(!audio)return;
+    const attempt=++voiceAttempt.current;
+    const stillCurrent=()=>!queuedVoice||(queuedVoiceAudio(node)===audio&&voiceAttempt.current===attempt);
     document.querySelectorAll<HTMLAudioElement>('audio[data-connect-voice]').forEach(other=>{
       if(other!==audio)other.pause();
     });
@@ -357,24 +384,38 @@ const VoicePlayer = memo(function VoicePlayer({ src, path, byteSize, sentAt, min
       if(!current){
         const cached=await resolveCachedMedia(identity,waveOwner).catch(()=>identity);
         current=isCachedMediaUrl(cached)?cached:(await refreshMediaUrl(identity)||'');
+        if(!stillCurrent())return;
         if(!current)throw new Error('Voice message URL is not ready');
         audio.src=current;setPlaySrc(current);
       }
+      if(queuedVoice&&!existing){audio.src=current;setPosition(0);}
       try {
         // For normal, already-signed files play() runs in the user click gesture.
         await audio.play();
       } catch(firstError) {
-        if(!navigator.onLine||audio.error?.code===3||audio.error?.code===4)throw firstError;
+        if(!stillCurrent())return;
+        if((firstError instanceof DOMException&&firstError.name==='NotAllowedError')||!navigator.onLine||audio.error?.code===3||audio.error?.code===4)throw firstError;
         const renewed=await refreshMediaUrl(identity,true);
+        if(!stillCurrent())return;
         if(!renewed||renewed===current)throw firstError;
         audio.src=renewed;setPlaySrc(renewed);audio.load();
         await audio.play();
       }
-    } catch {setError(true);}
-    finally {setBuffering(false);}
+    } catch(error) {
+      // If the browser declines automatic playback, leave the regular play button available.
+      if(stillCurrent()&&!(auto&&error instanceof DOMException&&error.name==='NotAllowedError'))setError(true);
+    } finally {if(stillCurrent())setBuffering(false);}
   }
+  useLayoutEffect(()=>{
+    const node=queueNode.current;
+    if(queuedVoice&&node)return registerQueuedVoice(node,()=>{void toggle(true);});
+  });
+  useLayoutEffect(()=>{
+    const node=queueNode.current;
+    if(queuedVoice&&node)return ()=>releaseQueuedVoice(node);
+  },[queuedVoice,path,waveOwner]);
   function seek(e: React.PointerEvent<HTMLDivElement>) {
-    const audio = audioRef.current;
+    const audio = playbackAudio();
     if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const fraction = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
@@ -382,8 +423,8 @@ const VoicePlayer = memo(function VoicePlayer({ src, path, byteSize, sentAt, min
     setPosition(audio.currentTime);
   }
   const progress = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
-  return <div className="voice-player">
-    <audio ref={audioRef} data-connect-voice src={playSrc||undefined} preload="none"
+  return <div className="voice-player" ref={queueNode} data-connect-queued-voice={queuedVoice?'':undefined}>
+    <audio ref={audioRef} data-connect-voice src={queuedVoice?undefined:playSrc||undefined} preload="none"
       onLoadedMetadata={e => { setError(false); const d=e.currentTarget.duration; if(Number.isFinite(d))setDuration(d); }}
       onDurationChange={e => { const d=e.currentTarget.duration; if(Number.isFinite(d))setDuration(d); }}
       onTimeUpdate={e => setPosition(e.currentTarget.currentTime)}
@@ -400,7 +441,7 @@ const VoicePlayer = memo(function VoicePlayer({ src, path, byteSize, sentAt, min
         onPointerMove={e => {const p=wavePointer.current;if(!p)return;if(Math.abs(e.clientY-p.y)>Math.abs(e.clientX-p.x)+8){wavePointer.current=null;seeking.current=false;return;}if(Math.abs(e.clientX-p.x)>8)seeking.current=true;if(seeking.current)seek(e);}}
         onPointerUp={e => {const p=wavePointer.current;if(p&&(seeking.current||performance.now()-p.started<480))seek(e);wavePointer.current=null;seeking.current=false;e.stopPropagation();}}
         onPointerCancel={() => {wavePointer.current=null;seeking.current=false;}}
-        onKeyDown={e => {const audio=audioRef.current;if(!audio)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();e.stopPropagation();audio.currentTime=Math.max(0,Math.min(duration,audio.currentTime+(e.key==='ArrowRight'?5:-5)));}}}>
+        onKeyDown={e => {const audio=playbackAudio();if(!audio)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();e.stopPropagation();audio.currentTime=Math.max(0,Math.min(duration,audio.currentTime+(e.key==='ArrowRight'?5:-5)));}}}>
         {bars.map((height,i) => <span key={i} className={'voice-bar'+(i / bars.length <= progress ? ' listened' : '')} style={{height:`${Math.round(4+height*22)}px`}}/>)}
         </div>
       </div>
@@ -3819,7 +3860,7 @@ const currentName = selected?.other?.display_name || 'Собеседник';
                                  : <span>Миниатюра…</span>}</button>)
                             : isVideoNote(m) ? <VideoNoteBubble src={attachmentUrls[m.attachment_path]} name={m.attachment_name||'Видеокружок'} path={m.attachment_path} sentAt={m.created_at} mine={mine} delivered={Boolean(currentPeerState?.delivered && currentPeerState.delivered>=m.created_at || currentPeerState?.read && currentPeerState.read>=m.created_at)} read={Boolean(currentPeerState?.read && currentPeerState.read>=m.created_at)}/>
                             : m.attachment_kind==='video' ? <ConnectInlineAutoplayVideo src={attachmentUrls[m.attachment_path]} path={m.attachment_path} onOpen={()=>setMediaViewer({url:attachmentUrls[m.attachment_path!],path:m.attachment_path!,name:m.attachment_name || 'Видео.mp4',kind:'video'})}/>
-                            : m.attachment_kind==='audio' ? <div className="connect-audio-download"><VoicePlayer src={attachmentUrls[m.attachment_path]} path={m.attachment_path} byteSize={m.attachment_size||0} sentAt={m.created_at} mine={mine} delivered={Boolean(currentPeerState?.delivered && currentPeerState.delivered>=m.created_at || currentPeerState?.read && currentPeerState.read>=m.created_at)} read={Boolean(currentPeerState?.read && currentPeerState.read>=m.created_at)}/></div>
+                            : m.attachment_kind==='audio' ? <div className="connect-audio-download"><VoicePlayer voiceNote src={attachmentUrls[m.attachment_path]} path={m.attachment_path} byteSize={m.attachment_size||0} sentAt={m.created_at} mine={mine} delivered={Boolean(currentPeerState?.delivered && currentPeerState.delivered>=m.created_at || currentPeerState?.read && currentPeerState.read>=m.created_at)} read={Boolean(currentPeerState?.read && currentPeerState.read>=m.created_at)}/></div>
                             : isPlayableAudioFile(m) ? <VoicePlayer src={attachmentUrls[m.attachment_path]} path={m.attachment_path} byteSize={m.attachment_size||0} sentAt={m.created_at} mine={mine} fileName={m.attachment_name||'Аудиофайл'} onSave={()=>void saveAttachment(m.attachment_path!,m.attachment_name||'Аудиофайл')} delivered={Boolean(currentPeerState?.delivered&&currentPeerState.delivered>=m.created_at||currentPeerState?.read&&currentPeerState.read>=m.created_at)} read={Boolean(currentPeerState?.read&&currentPeerState.read>=m.created_at)}/>
                             : <button type="button" className="attachment-file" onClick={e=>{e.stopPropagation();void saveAttachment(m.attachment_path!,m.attachment_name || 'Файл')}}><Icon name="file" size={23}/><span>{m.attachment_name || 'Файл'}<small>{m.attachment_size ? (m.attachment_size/1048576).toFixed(1)+' МБ' : ''} · Скачать</small></span></button>}
                         </div>}
