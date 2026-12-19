@@ -1,6 +1,6 @@
-/** Upload-time WebP thumbnail generation. Originals stay private in Supabase Storage.
- * Modern Safari/iOS and Android use canvas decoding, preserving transparency.
- */
+/** Small chat previews generated before sending. Originals stay private. */
+// Legacy storage key shared by existing Android/PWA readers and cleanup.
+// The response Content-Type, not this key suffix, declares the image format.
 export const photoPreviewPath=(path:string)=>path+'__thumb.webp';
 export function supportsPhotoPreview(path:string):boolean{
   return /__img_\d{1,5}x\d{1,5}$/.test(path);
@@ -20,7 +20,18 @@ export async function makePhotoPreview(file:File):Promise<Blob|null>{
     canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
     const context=canvas.getContext('2d');if(!context)return null;
     context.drawImage(image,0,0,canvas.width,canvas.height);
-    const preview=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/webp',.78));
-    return preview?.type==='image/webp'&&preview.size>0?preview:null;
+    const encode=(format:string)=>new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,format,.78)).catch(()=>null);
+    const valid=(blob:Blob|null,mime:string):blob is Blob=>!!blob&&blob.size>0&&blob.type===mime;
+    const webp=await encode('image/webp');
+    if(valid(webp,'image/webp'))return webp;
+    // Some browsers can decode WebP but export PNG instead of encoding WebP.
+    // JPEG stays light for photos; PNG preserves transparency for other sources.
+    if(file.type==='image/jpeg'){
+      const jpeg=await encode('image/jpeg');
+      if(valid(jpeg,'image/jpeg')||valid(jpeg,'image/png'))return jpeg;
+    }
+    if(valid(webp,'image/png'))return webp;
+    const png=await encode('image/png');
+    return valid(png,'image/png')?png:null;
   }catch{return null;}finally{URL.revokeObjectURL(src);}
 }

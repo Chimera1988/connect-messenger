@@ -2601,7 +2601,7 @@ export default function Home() {
                 // Storage COPY can be restricted even though signed downloads are allowed.
                 const fallback=await bucket.download(source+sibling);
                 if(!fallback.error&&fallback.data&&fallback.data.size<=1024*1024){
-                  const upload=await bucket.upload(destination+sibling,fallback.data,{contentType:sibling.endsWith('webp')?'image/webp':'image/jpeg',upsert:false});
+                  const upload=await bucket.upload(destination+sibling,fallback.data,{contentType:fallback.data.type||(sibling.endsWith('webp')?'image/webp':'image/jpeg'),upsert:false});
                   if(!upload.error)copiedPaths.push(destination+sibling);
                 }
               }
@@ -3152,7 +3152,7 @@ const currentName = selected?.other?.display_name || 'Собеседник';
     const originalPath=path+`__img_${size.width}x${size.height}`;
     try {
       const {error}=await chatDeadline(()=>client.storage.from('connect-attachments').upload(
-        photoPreviewPath(originalPath),preview,{contentType:'image/webp',upsert:false}
+        photoPreviewPath(originalPath),preview,{contentType:preview.type,upsert:false}
       ),8000);
       if(!error)return originalPath;
     } catch { /* Optional thumbnail: use the original, without advertising a nonexistent preview. */ }

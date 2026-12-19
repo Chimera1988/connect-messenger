@@ -97,3 +97,32 @@ test('reconnect status is never painted over an actionable send notice',()=>{
  assert.ok(s.includes("connectionStatus!=='online' && !notice &&"));
  assert.ok(s.includes('onClick={() => setNotice(\'\')}'));
 });
+test('the real canvas path accepts a size-limited JPEG preview when the WebP encoder falls back to PNG',async()=>{
+ const js=ts.transpileModule(read('lib/chat-thumbnails.ts'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
+ const exports={};
+ const encodes=[];
+ let revoked=false;
+ class FixtureImage{
+  naturalWidth=1280;naturalHeight=960;
+  set src(_){this.onload();}
+ }
+ const canvas={width:0,height:0,getContext:()=>({drawImage(){}}),
+  toBlob(cb,format){encodes.push(format);cb(new Blob(['encoded'],{type:format==='image/webp'?'image/png':format}));}};
+ Function('exports','URL','Image','document',js)(exports,
+  {createObjectURL:()=> 'blob:fixture',revokeObjectURL:()=>{revoked=true;}},
+  FixtureImage,{createElement:()=>canvas});
+ const result=await exports.makePhotoPreview({type:'image/jpeg',size:333735});
+ assert.equal(result?.type,'image/jpeg');
+ assert.deepEqual(encodes,['image/webp','image/jpeg']);
+ assert.deepEqual([canvas.width,canvas.height],[480,360]);
+ assert.equal(revoked,true);
+ encodes.length=0;
+ const transparent=await exports.makePhotoPreview({type:'image/png',size:333735});
+ assert.equal(transparent?.type,'image/png');
+ assert.deepEqual(encodes,['image/webp']);
+});
+test('photo previews are uploaded and forwarded with their real MIME type',()=>{
+ const s=read('app/page.tsx');
+ assert.match(s,/photoPreviewPath\(originalPath\),preview,\{contentType:preview\.type,upsert:false\}/);
+ assert.match(s,/contentType:fallback\.data\.type\|\|\(sibling\.endsWith\('webp'\)/);
+});
