@@ -1,0 +1,295 @@
+name: Connect PWA | Tag client build
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-client-info-main.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-client-info-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+jobs:
+  verify-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium
+      - name: Require matching Chromium
+        run: node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath())"
+      - name: Apply exact PWA changes
+        env:
+          CONNECT_PWA_PATCH: |2
+            diff --git a/app/page.tsx b/app/page.tsx
+            index 978b046..fa3d4ac 100644
+            --- a/app/page.tsx
+            +++ b/app/page.tsx
+            @@ -40,6 +40,7 @@ import {useMessageReactions} from '../lib/use-message-reactions';
+             
+             import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+             import { createClient, type User } from '@supabase/supabase-js';
+            +import { pwaSupabaseRequestInit } from '../lib/pwa-supabase-client-info';
+             import * as tus from 'tus-js-client';
+             import type { FormEvent, TouchEvent, KeyboardEvent as ReactKeyboardEvent, CSSProperties } from 'react';
+             
+            @@ -60,8 +61,9 @@ const supabaseFetch: typeof fetch = (input, init) => {
+               const limit=path.startsWith('/storage/v1/object/sign/')?10000:
+                 path.startsWith('/storage/v1/object/')?(path.endsWith('__thumb.webp')?8000:45000):
+                 /^(?:\/rest\/v1\/(?:messages|conversation_user_state)(?:\/|$)|\/auth\/v1\/)/.test(path)?15000:0;
+            -  if(!limit)return fetch(target,init);
+            -  const request=()=>chatDeadline(signal=>fetch(target,{...init,signal}),limit,init?.signal??(target instanceof Request?target.signal:undefined));
+            +  const taggedInit=pwaSupabaseRequestInit(input,init,supabaseUrl);
+            +  if(!limit)return fetch(target,taggedInit);
+            +  const request=()=>chatDeadline(signal=>fetch(target,{...taggedInit,signal}),limit,init?.signal??(target instanceof Request?target.signal:undefined));
+               const operation=requestOperation(path,init?.method??(target instanceof Request?target.method:'GET'));
+               return operation&&!isNativeMediaRuntime()?traceDiagnostic(operation,request):request();
+             };
+            diff --git a/components/ConnectCallBridge.tsx b/components/ConnectCallBridge.tsx
+            index 9dc0cb8..80360cc 100644
+            --- a/components/ConnectCallBridge.tsx
+            +++ b/components/ConnectCallBridge.tsx
+            @@ -3,6 +3,7 @@
+             import { useEffect, useMemo, useState } from 'react';
+             import { createPortal } from 'react-dom';
+             import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+            +import { pwaSupabaseRequestInit } from '../lib/pwa-supabase-client-info';
+             import ConnectAudioCalls, { ConnectCallButton } from './ConnectAudioCalls';
+             
+             type ChatMatch = { conversationId: string; peerId: string; peerName: string };
+            @@ -20,7 +21,7 @@ const bridgeFetch: typeof fetch = (input, init) => {
+               const target = shouldProxy && original.startsWith(supabaseUrl + '/')
+                 ? window.location.origin + '/supabase/' + original.slice(supabaseUrl.length + 1)
+                 : original;
+            -  return fetch(input instanceof Request ? new Request(target, input) : target, init);
+            +  return fetch(input instanceof Request ? new Request(target, input) : target, pwaSupabaseRequestInit(input,init,supabaseUrl));
+             };
+             
+             function readChatHeader(): { root: Element | null; header: Element | null; name: string } {
+            diff --git a/components/ConnectCallsHub.tsx b/components/ConnectCallsHub.tsx
+            index b428cc6..e693012 100644
+            --- a/components/ConnectCallsHub.tsx
+            +++ b/components/ConnectCallsHub.tsx
+            @@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+             import { chatDeadline } from '../lib/chat-recovery';
+             import { createPortal } from 'react-dom';
+             import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+            +import { pwaSupabaseRequestInit } from '../lib/pwa-supabase-client-info';
+             import ConnectCallAvatar, { loadCallAvatarUrls } from './ConnectCallAvatar';
+             
+             type CallStatus = 'ringing' | 'active' | 'ended' | 'declined' | 'missed' | 'busy' | 'failed';
+            @@ -30,7 +31,7 @@ const proxyFetch: typeof fetch = (input, init) => {
+               const target = proxy && url.startsWith(supabaseUrl + '/')
+                 ? window.location.origin + '/supabase/' + url.slice(supabaseUrl.length + 1)
+                 : url;
+            -  return fetch(input instanceof Request ? new Request(target, input) : target, init);
+            +  return fetch(input instanceof Request ? new Request(target, input) : target, pwaSupabaseRequestInit(input,init,supabaseUrl));
+             };
+             
+             function CallIcon({ outgoing = false, size = 24 }: { outgoing?: boolean; size?: number }) {
+            diff --git a/components/InvitationCodes.tsx b/components/InvitationCodes.tsx
+            index a3a2fee..ee34f0c 100644
+            --- a/components/InvitationCodes.tsx
+            +++ b/components/InvitationCodes.tsx
+            @@ -3,12 +3,13 @@
+             import { useEffect, useState } from 'react';
+             import ConnectInterfaceIcon from './ConnectInterfaceIcon';
+             import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+            +import { pwaSupabaseRequestInit } from '../lib/pwa-supabase-client-info';
+             
+             type Invite = { id:string;email:string;created_at:string;expires_at:string;redeemed_at:string|null;revoked_at:string|null;invite_type:'normal'|'hidden' };
+             const url=process.env.NEXT_PUBLIC_SUPABASE_URL||'';
+             const key=process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY||'';
+             let auth:SupabaseClient|null=null;
+            -function client(){if(!auth&&url&&key)auth=createClient(url,key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false},global:{fetch:(input,init)=>{const raw=typeof input==='string'?input:input instanceof URL?input.toString():input.url;const proxied=typeof window!=='undefined'&&window.location.hostname==='connect-chat.duckdns.org'&&raw.startsWith(url+'/')?'/supabase'+raw.slice(url.length):raw;return fetch(proxied,init)}}});return auth;}
+            +function client(){if(!auth&&url&&key)auth=createClient(url,key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false},global:{fetch:(input,init)=>{const raw=typeof input==='string'?input:input instanceof URL?input.toString():input.url;const proxied=typeof window!=='undefined'&&window.location.hostname==='connect-chat.duckdns.org'&&raw.startsWith(url+'/')?'/supabase'+raw.slice(url.length):raw;return fetch(proxied,pwaSupabaseRequestInit(input,init,url))}}});return auth;}
+             const panel:React.CSSProperties={position:'fixed',inset:0,zIndex:99999,background:'rgba(0,0,0,.8)',display:'flex',alignItems:'center',justifyContent:'center',padding:16};
+             const card:React.CSSProperties={width:'100%',maxWidth:420,maxHeight:'85vh',overflowY:'auto',background:'#171c27',color:'#fff',borderRadius:'var(--connect-invite-frame-radius,18px)',padding:22,boxShadow:'var(--connect-invite-shadow,0 12px 60px #0009)'};
+             const field:React.CSSProperties={display:'block',width:'100%',padding:13,borderRadius:'var(--connect-invite-control-radius,10px)',background:'#262d3a',color:'#fff',border:'1px solid #454b59',fontSize:16,boxSizing:'border-box',margin:'12px 0'};
+            diff --git a/lib/pwa-supabase-client-info.ts b/lib/pwa-supabase-client-info.ts
+            new file mode 100644
+            index 0000000..8ba3abd
+            --- /dev/null
+            +++ b/lib/pwa-supabase-client-info.ts
+            @@ -0,0 +1,20 @@
+            +/** Tag existing SDK HTTP requests only. No account/device data or network traffic. */
+            +const version=process.env.NEXT_PUBLIC_CONNECT_PWA_VERSION||'';
+            +const revision=process.env.NEXT_PUBLIC_CONNECT_PWA_BUILD||'';
+            +const release=/^[0-9]{1,6}(?:\.[0-9]{1,6}){2}(?:[-+][0-9A-Za-z.-]{1,24})?$/.test(version)?version:'unknown';
+            +const build=/^[a-f0-9]{7,40}$/i.test(revision)?revision.toLowerCase():'unknown';
+            +const suffix=' connect-pwa/'+release+' build/'+build;
+            +
+            +export function pwaSupabaseRequestInit(input:RequestInfo|URL,init:RequestInit|undefined,base:string):RequestInit|undefined{
+            +  if(typeof window==='undefined'||window.ConnectAndroid||window.ConnectNative||!base)return init;
+            +  const original=typeof input==='string'?input:input instanceof URL?input.href:input.url;
+            +  if(!original.startsWith(base+'/'))return init;
+            +  try{
+            +    const headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
+            +    const sdk=headers.get('x-client-info');
+            +    // Keep using the existing SDK header, including the existing CORS contract.
+            +    if(!sdk||sdk.includes(' connect-pwa/'))return init;
+            +    headers.set('x-client-info',sdk+suffix);
+            +    return {...init,headers};
+            +  }catch{return init;}
+            +}
+            diff --git a/next.config.mjs b/next.config.mjs
+            index 64d3807..2fd70c7 100644
+            --- a/next.config.mjs
+            +++ b/next.config.mjs
+            @@ -1,4 +1,7 @@
+            +import { readFileSync } from 'node:fs';
+            +
+             /** Next.js server runtime required for /api/push routes. */
+            +const {version:pwaVersion}=JSON.parse(readFileSync(new URL('./package.json',import.meta.url),'utf8'));
+             const nextConfig = {
+               images: { unoptimized: true },
+               async rewrites() {
+            @@ -8,6 +11,8 @@ const nextConfig = {
+                 ];
+               },
+               env: {
+            +    NEXT_PUBLIC_CONNECT_PWA_VERSION: pwaVersion,
+            +    NEXT_PUBLIC_CONNECT_PWA_BUILD: process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA || process.env.VERCEL_GIT_COMMIT_SHA || process.env.NEXT_PUBLIC_CONNECT_PWA_BUILD || 'unknown',
+                 NEXT_PUBLIC_SUPABASE_URL: 'https://tpwkmoxxzjfdsqsomhhr.supabase.co',
+                 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_tAg8rPwuBNcA2iPF7voc2Q_vsKUpyZa',
+               },
+            diff --git a/package.json b/package.json
+            index 0b8fe15..9e21916 100644
+            --- a/package.json
+            +++ b/package.json
+            @@ -7,7 +7,7 @@
+                 "build": "next build",
+                 "start": "next start",
+                 "typecheck": "tsc --noEmit",
+            -    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node --test tests/pwa-voice-autoplay.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs && node --test tests/message-reactions.test.cjs tests/pwa-chat-recovery.test.cjs"
+            +    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node --test tests/pwa-voice-autoplay.test.cjs tests/pwa-client-info.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs && node --test tests/message-reactions.test.cjs tests/pwa-chat-recovery.test.cjs"
+               },
+               "dependencies": {
+                 "@supabase/supabase-js": "2.57.0",
+            diff --git a/tests/pwa-client-info.test.cjs b/tests/pwa-client-info.test.cjs
+            new file mode 100644
+            index 0000000..75c254d
+            --- /dev/null
+            +++ b/tests/pwa-client-info.test.cjs
+            @@ -0,0 +1,61 @@
+            +const assert = require('node:assert/strict');
+            +const {readFileSync} = require('node:fs');
+            +const {join} = require('node:path');
+            +const vm = require('node:vm');
+            +const ts = require('typescript');
+            +const test = require('node:test');
+            +const read = p => readFileSync(join(__dirname,'..',p),'utf8');
+            +const base = 'https://project.supabase.co';
+            +const path = base+'/rest/v1/messages';
+            +const sha = '0123456789abcdef0123456789abcdef01234567';
+            +function load(window={}, env={NEXT_PUBLIC_CONNECT_PWA_VERSION:'3.0.0',NEXT_PUBLIC_CONNECT_PWA_BUILD:sha}){
+            +  const exports={};
+            +  vm.runInNewContext(ts.transpileModule(read('lib/pwa-supabase-client-info.ts'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,
+            +    {exports,window,process:{env},Request,URL,Headers});
+            +  return exports.pwaSupabaseRequestInit;
+            +}
+            +test('PWA adds only a build label to existing Supabase SDK headers, preserving request options',()=>{
+            +  const label=load(), controller=new AbortController();
+            +  const headers=new Headers({'X-Client-Info':'supabase-js-web/2.57.0','Authorization':'Bearer test-token','apikey':'test-key'});
+            +  const init={headers,method:'POST',body:'{}',signal:controller.signal};
+            +  const out=label(path,init,base);
+            +  assert.equal(out.headers.get('x-client-info'),'supabase-js-web/2.57.0 connect-pwa/3.0.0 build/'+sha);
+            +  assert.equal(out.headers.get('authorization'),'Bearer test-token');
+            +  assert.equal(out.headers.get('apikey'),'test-key');
+            +  assert.equal(headers.get('x-client-info'),'supabase-js-web/2.57.0');
+            +  assert.equal(out.method,init.method);
+            +  assert.equal(out.signal,init.signal);
+            +  assert.equal(out.body,init.body);
+            +  assert.equal(label(path,out,base),out);
+            +  const request = new Request(path,{headers});
+            +  assert.equal(label(request,undefined,base).headers.get('authorization'),'Bearer test-token');
+            +  const override={headers:{authorization:'Bearer override'}};
+            +  assert.equal(label(request,override,base),override);
+            +  assert.equal(label(base+'.example/rest/v1/messages',init,base),init);
+            +  assert.equal(load({ConnectNative:{}})(path,init,base),init);
+            +  assert.equal(load({}, {NEXT_PUBLIC_CONNECT_PWA_VERSION:'private',NEXT_PUBLIC_CONNECT_PWA_BUILD:'private'})(path,init,base).headers.get('x-client-info'),'supabase-js-web/2.57.0 connect-pwa/unknown build/unknown');
+            +});
+            +test('all four browser SDK fetch paths apply the label and deployment config exposes the build revision',()=>{
+            +  for(const name of ['app/page.tsx','components/ConnectCallBridge.tsx','components/ConnectCallsHub.tsx','components/InvitationCodes.tsx'])
+            +    assert.match(read(name),/pwaSupabaseRequestInit\(input,init,(?:supabaseUrl|url)\)/,name);
+            +  assert.match(read('next.config.mjs'),/NEXT_PUBLIC_CONNECT_PWA_BUILD: .*VERCEL_GIT_COMMIT_SHA/);
+            +});
+            +test('the real call bridge forwards the marker through both direct and proxy URLs',async()=>{
+            +  const bridge=read('components/ConnectCallBridge.tsx');
+            +  const start=bridge.indexOf('const bridgeFetch:');
+            +  const fragment=bridge.slice(start,bridge.indexOf('\n};',start)+3);
+            +  const compiled=ts.transpileModule(fragment,{compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText;
+            +  for(const origin of ['https://connect-chat.duckdns.org','https://connect-messenger-mu.vercel.app']){
+            +    const window={location:{origin,hostname:new URL(origin).hostname}};
+            +    let outbound;
+            +    const fetch=(...args)=>{outbound=new Request(...args);return Promise.resolve(new Response('ok'));};
+            +    const wrapped=vm.runInNewContext(compiled+'\nbridgeFetch',{window,fetch,supabaseUrl:base,pwaSupabaseRequestInit:load(window),Request,URL});
+            +    const rq=new Request(path,{method:'POST',headers:{'x-client-info':'supabase-js-web/2.57.0',authorization:'Bearer synthetic'},body:'synthetic'});
+            +    await wrapped(rq);
+            +    assert.equal(outbound.url,origin.includes('duckdns')?origin+'/supabase/rest/v1/messages':path);
+            +    assert.equal(outbound.method,'POST');
+            +    assert.equal(await outbound.text(),'synthetic');
+            +    assert.equal(outbound.headers.get('authorization'),'Bearer synthetic');
+            +    assert.ok(outbound.headers.get('x-client-info').endsWith('build/'+sha));
+            +  }
+            +});
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/connect-pwa-client-info.patch"
+          printf '%s' "$CONNECT_PWA_PATCH" > "$patch"
+          echo "6f507467e4372abcd516171262fb68abb6fa7de87b2fa72903205c4eca5e9f5f  $patch" | sha256sum --check
+          if ! git apply --reverse --check "$patch"; then
+            sha256sum --check <<'EXPECTED_BASE'
+          3bd5c8f7cc77383d171a0542ca48a188eeb8167c23f6cb2933df8409aedb3b7f  app/page.tsx
+          4ded3ecb1e98737b2829692920131c8f3725867e390b1f53ae8448d156632d40  components/ConnectCallBridge.tsx
+          908555ffaf4608ce35295dd6cce77c88764e89b43223382720e8afd602517c8d  components/ConnectCallsHub.tsx
+          731591c12ee457309e46c5c03d86f4340a855bde8575b1a4f1b43651a9f700f0  components/InvitationCodes.tsx
+          f9740507883e8bc5525e390b9c50457d4e086c5a4800ec943171e08f2c0d8733  next.config.mjs
+          61f6d69b6a945774863ddd0f4cd3d5370f8e3a4a61233591ec01557e5d362804  package.json
+          EXPECTED_BASE
+            git apply --check --index "$patch"
+            git apply --index "$patch"
+          fi
+          sha256sum --check <<'EXPECTED_RESULT'
+          63bdf6370827fe97f74a85294ad9057b2f36d579af722ad835c2fb1561408c1d  app/page.tsx
+          060681bbb601edbbd54cd2429e3a6efd93fc70daba045f7304d37b57a66cf411  components/ConnectCallBridge.tsx
+          6441ef20098de14430becec99bd7572c2e1acae869e2313f7836fed4ee155f4c  components/ConnectCallsHub.tsx
+          a3d6e1157b77cb3803e11d8cf8cee1b2c8611e0aeb5bac4f6503f03295e807d0  components/InvitationCodes.tsx
+          bd582d6a30271beacac10246dec5907e30cc0e51c93b5fc28d61dce7630d9ab5  lib/pwa-supabase-client-info.ts
+          d3b3dc0da51a5480c63ebb77fd530cae6516ed3299254d79b9ac3010aea668e5  next.config.mjs
+          4096eab01d9e3ae58f9d1713b22da71665de2b912c97f8684f34423a9c176105  package.json
+          b22d3c390bc1418eb281d7feeba228781eca2d1a203ac937b9feceef5f78e2e1  tests/pwa-client-info.test.cjs
+          EXPECTED_RESULT
+          git diff --cached --check
+      - run: node --test tests/pwa-client-info.test.cjs
+      - run: npm run typecheck
+      - run: npm test
+      - name: Verify the build revision is compiled into the browser bundle
+        run: |
+          set -euo pipefail
+          VERCEL_GIT_COMMIT_SHA="$GITHUB_SHA" npm run build
+          grep -rlF "$GITHUB_SHA" .next/static/chunks | grep . >/dev/null
+          grep -rlF "connect-pwa/" .next/static/chunks | grep . >/dev/null
+      - name: Commit only the verified PWA changes to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then exit 0; fi
+          diff <(printf '%s\n' app/page.tsx components/ConnectCallBridge.tsx components/ConnectCallsHub.tsx components/InvitationCodes.tsx lib/pwa-supabase-client-info.ts next.config.mjs package.json tests/pwa-client-info.test.cjs) <(git diff --cached --name-only)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "feat(pwa): tag Supabase requests with client build"
+          git push origin HEAD:refs/heads/main
