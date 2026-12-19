@@ -1922,13 +1922,24 @@ export default function Home() {
     catch(e){setNotice(e instanceof Error?e.message:'Не удалось удалить аккаунт');}
     finally{setBusy(false);}
   }
+  const directoryRequest=useRef<{owner:string;pending:boolean;retryAt:number;presenceAt:number}>({owner:'',pending:false,retryAt:0,presenceAt:0});
   const loadDirectory = useCallback(async () => {
     if (!supabase || !user) return;
-    const [p, c] = await Promise.all([
-      supabase.from('profiles').select('id,display_name,is_blocked,bio,avatar_path,last_seen_at,online_until'),
-      supabase.from('conversations').select('id,user_a,user_b,created_at').order('created_at', { ascending: false }),
-    ]);
+    const native=isNativeMediaRuntime();
+    const previous=directoryRequest.current;
+    if(!native&&previous.owner===user.id&&(previous.pending||Date.now()<previous.retryAt))return;
+    const request={owner:user.id,pending:true,retryAt:0,presenceAt:previous.owner===user.id?previous.presenceAt:0};
+    if(!native)directoryRequest.current=request;
+    try{
+    const profilesQuery=supabase.from('profiles').select('id,display_name,is_blocked,bio,avatar_path,last_seen_at,online_until');
+    const chatsQuery=supabase.from('conversations').select('id,user_a,user_b,created_at').order('created_at',{ascending:false});
+    const [p,c]=await (native?Promise.all([profilesQuery,chatsQuery]):Promise.all([
+      chatDeadline(signal=>profilesQuery.abortSignal(signal)),chatDeadline(signal=>chatsQuery.abortSignal(signal)),
+    ]));
+    if(!native&&activePreviewUser.current!==user.id)return;
+    if(p.error||c.error)request.retryAt=Date.now()+15000;
     if (p.error) setNotice(p.error.message); else {
+      request.presenceAt=Date.now();
       const directory = (p.data || []) as Profile[];
       setProfiles(directory);
       setPresence(Object.fromEntries(directory.map(p=>[p.id,{last_seen_at:p.last_seen_at,online_until:p.online_until}])));
@@ -1953,6 +1964,10 @@ export default function Home() {
     }
     if (c.error) setNotice(c.error.message); else setConversations((c.data || []) as Conversation[]);
     setDirectoryReady(true);
+    }catch(error){
+      request.retryAt=Date.now()+15000;
+      if(activePreviewUser.current===user.id)setNotice(error instanceof Error?error.message:'Ошибка обновления контактов');
+    }finally{request.pending=false;}
   }, [user?.id]);
   useEffect(() => { void loadDirectory(); }, [loadDirectory]);
   useEffect(()=>{
@@ -1965,19 +1980,26 @@ export default function Home() {
 
   useEffect(()=>{
     if(!supabase || !user) return;
-    let active=true;
+    let active=true, running=false, nextPush=0;
+    const native=isNativeMediaRuntime();
+    let desired=document.visibilityState==='visible';
     const pulse=async(online:boolean)=>{
-      if(!active)return;
+      if(!active || (!native&&running))return;
+      running=true;
       const now=new Date();
-      const {error}=await supabase.from('profiles').update({
-        last_seen_at:now.toISOString(),
-        online_until:online?new Date(now.getTime()+45000).toISOString():now.toISOString()
-      }).eq('id',user.id);
-      if(error) console.error('Presence:',error.message);
+      try {
+        const {error}=await supabase.from('profiles').update({
+          last_seen_at:now.toISOString(),
+          online_until:online?new Date(now.getTime()+(native?45000:75000)).toISOString():now.toISOString()
+        }).eq('id',user.id);
+        nextPush=Date.now()+(error?15000:40000);
+        if(error)console.error('Presence:',error.message);
+      }catch{nextPush=Date.now()+15000;}
+      finally{running=false;if(!native&&active&&desired!==online)void pulse(desired);}
     };
-    const onVisibility=()=>{void pulse(document.visibilityState==='visible');};
-    void pulse(document.visibilityState==='visible');
-    const interval=window.setInterval(()=>{setClock(Date.now());if(document.visibilityState==='visible')void pulse(true);},15000);
+    const onVisibility=()=>{desired=document.visibilityState==='visible';void pulse(desired);};
+    void pulse(desired);
+    const interval=window.setInterval(()=>{setClock(Date.now());if(desired&&(native||Date.now()>=nextPush)&&navigator.onLine!==false)void pulse(true);},15000);
     document.addEventListener('visibilitychange',onVisibility);
     window.addEventListener('pagehide',()=>{ /* lease expires if browser is killed */ },{once:true});
     return()=>{active=false;window.clearInterval(interval);document.removeEventListener('visibilitychange',onVisibility);};
@@ -2063,7 +2085,7 @@ export default function Home() {
     const kind=composerActivity(videoNoteRecording,stickerPicker,filePickerOpen);
     if(!kind)return;
     void updateActivity(activeChat,kind);
-    const pulse=setInterval(()=>void updateActivity(activeChat,kind),4000);
+    const pulse=setInterval(()=>void updateActivity(activeChat,kind),kind==='file'&&!isNativeMediaRuntime()?25000:4000);
     const hidden=()=>{
       const isVisible=document.visibilityState==='visible';
       // A system file picker can temporarily hide a mobile PWA; keep its short-lived status.
@@ -2073,14 +2095,15 @@ export default function Home() {
     document.addEventListener('visibilitychange',hidden);
     return()=>{clearInterval(pulse);document.removeEventListener('visibilitychange',hidden);void updateActivity(activeChat,null);};
   },[activeChat,videoNoteRecording,stickerPicker,filePickerOpen,updateActivity]);
-  // Realtime has a 3s polling fallback for mobile Safari when WebSockets are suspended.
+  // Inbox polls are a fallback for other conversations; the open chat already uses Realtime.
   useEffect(() => {
     if (!supabase || !user) return;
-    let alive = true, refreshing=false, retrySummaryAt=0;
+    let alive = true, refreshing=false, retrySummaryAt=0, nextRunAt=0, failures=0, nextPresenceAt=0;
+    const native=isNativeMediaRuntime();
     type SummaryRow={chat_id:string;preview:Message|null;unread_count:number;last_incoming_at:string|null;read_at:string|null};
     const validTimes=(times:Record<string,string>)=>Object.fromEntries(Object.entries(times).filter(([,at])=>Number.isFinite(Date.parse(at))));
     const refresh = async () => {
-      if (!alive || refreshing || document.visibilityState === 'hidden') return;
+      if (!alive || refreshing || document.visibilityState === 'hidden' || (!native&&(Date.now()<nextRunAt||navigator.onLine===false))) return;
       refreshing=true;
       try {
       const legacy=()=>supabase.from('messages').select(MESSAGE_COLUMNS).is('deleted_at',null).order('created_at', { ascending:false }).limit(1000);
@@ -2102,14 +2125,24 @@ export default function Home() {
       };
       const [inboxResult, statesResult] = await Promise.all([loadInbox(),supabase.from('conversation_user_state').select('*')]);
       if (!alive) return;
-      if (inboxResult.error || statesResult.error) { setNotice(inboxResult.error?.message || statesResult.error?.message || 'Ошибка обновления'); return; }
+      if (inboxResult.error || statesResult.error) throw new Error(inboxResult.error?.message || statesResult.error?.message || 'Ошибка обновления');
+      failures=0;
       const {hiddenMessages:hidden,clearedChats:cleared}=visibilityFilter.current;
       const recent=(inboxResult.summary?.flatMap(row=>row.preview?[row.preview]:[])??inboxResult.rows??[]).filter(m=>!m.deleted_at && !hidden.includes(m.id) && (!cleared[m.conversation_id] || m.created_at>cleared[m.conversation_id]));
       recentMessagesRef.current=recent;
       const states = statesResult.data || [];
       setPeerStates(Object.fromEntries(states.filter(st=>st.user_id!==user.id).map(st=>[st.conversation_id,{delivered:st.last_delivered_at,read:st.last_read_at}])));
-      const {data:seenProfiles}=await supabase.from('profiles').select('id,last_seen_at,online_until');
-      if(alive && seenProfiles)setPresence(Object.fromEntries(seenProfiles.map(p=>[p.id,{last_seen_at:p.last_seen_at,online_until:p.online_until}])));
+      const dir=directoryRequest.current;
+      if(native||((dir.owner!==user.id||!dir.pending)&&Date.now()>=Math.max(nextPresenceAt,dir.presenceAt+20000))){
+        nextPresenceAt=Date.now()+20000;
+        const presenceQuery=supabase.from('profiles').select('id,last_seen_at,online_until');
+        const fetchPresence=async()=>{
+          const seen=native?await presenceQuery:await chatDeadline(signal=>presenceQuery.abortSignal(signal),8000).catch(()=>null);
+          if(alive&&seen?.data&&activePreviewUser.current===user.id)
+            setPresence(Object.fromEntries(seen.data.map(p=>[p.id,{last_seen_at:p.last_seen_at,online_until:p.online_until}])));
+        };
+        if(native)await fetchPresence();else void fetchPresence();
+      }
       const newest: Record<string, Message> = {}; const counts: Record<string, number> = {};
       const serverRead: Record<string, string> = {};
       for (const row of states) if (row.user_id === user.id) serverRead[row.conversation_id] = row.last_read_at;
@@ -2150,14 +2183,21 @@ export default function Home() {
         return current;
       });else setUnread(counts);
       for(const [id,iso] of Object.entries(newestIncoming))void markDelivered(id,iso);
-      } catch(error) { if(alive)setNotice(error instanceof Error?error.message:'Ошибка обновления'); }
-      finally {refreshing=false;}
+      } catch(error) {
+        if(!native)failures=Math.min(5,failures+1);
+        if(alive)setNotice(error instanceof Error?error.message:'Ошибка обновления');
+      } finally {
+        if(!native)nextRunAt=Date.now()+(failures?Math.min(60000,3000*2**failures):7000);
+        refreshing=false;
+      }
     };
-    void refresh(); const interval = window.setInterval(() => { void refresh(); }, 3000);
-    const onVisible = () => { if (document.visibilityState === 'visible') { void refresh(); void loadDirectory(); } };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => { alive = false; window.clearInterval(interval); document.removeEventListener('visibilitychange', onVisible); };
-  }, [user?.id, loadDirectory, markDelivered]);
+    void refresh(); const interval=window.setInterval(()=>void refresh(),native?3000:1000);
+    const onVisible=()=>{if(document.visibilityState==='visible'){if(!failures)nextRunAt=0;void refresh();if(native)void loadDirectory();}};
+    const onOnline=()=>{nextRunAt=0;void refresh();};
+    document.addEventListener('visibilitychange',onVisible);
+    window.addEventListener('online',onOnline);
+    return()=>{alive=false;window.clearInterval(interval);document.removeEventListener('visibilitychange',onVisible);window.removeEventListener('online',onOnline);};
+  },[user?.id,loadDirectory,markDelivered]);
 
   // Seed the latest chat windows from the already fetched inbox feed. No extra
   // Supabase queries, no bulk media reads, and no changes to call/push handling.
@@ -2231,11 +2271,13 @@ export default function Home() {
     chatPositionedRef.current = null;
     previousLast.current = ''; stickToBottom.current = false;
     const id = activeChat;
-    const historyPageSize=isNativeMediaRuntime()?200:50;
+    const native=isNativeMediaRuntime();
+    let historyRealtime=false, historyFailures=0, nextHistoryPollAt=0;
+    const historyPageSize=isNativeMediaRuntime()?200:30;
     const unreadBeforeSize=isNativeMediaRuntime()?30:10;
     void supabase.from('conversation_user_state').upsert({ conversation_id: id, user_id: user.id }, { onConflict: 'conversation_id,user_id', ignoreDuplicates: true });
     const refresh = async () => {
-      if (!alive || !cacheHydrated || document.visibilityState === 'hidden' || firstLoadPending || refreshing) return;
+      if (!alive || !cacheHydrated || document.visibilityState === 'hidden' || firstLoadPending || refreshing || (!native&&(navigator.onLine===false||Date.now()<nextHistoryPollAt))) return;
       refreshing = true;
       if (firstLoad) firstLoadPending = true;
       try {
@@ -2244,10 +2286,9 @@ export default function Home() {
         firstLoad ? chatDeadline(signal=>supabase.from('conversation_user_state').select('last_read_at')
           .eq('conversation_id', id).eq('user_id', user.id).abortSignal(signal).maybeSingle()) : Promise.resolve(null),
       ]);
-      refreshing = false;
       if (!alive) return;
       const { data, error } = messageResult;
-      if (error) { firstLoadPending = false; setChatHistoryLoading(false); setNotice(error.message); return; }
+      if(error)throw new Error(error.message);
       let incoming = ((data || []) as Message[]).reverse();
       const firstResponse=firstLoad;let recentered=false;
       if(firstLoad){
@@ -2312,16 +2353,25 @@ export default function Home() {
       if(!incoming.length)void wipeChatHistory(user.id,id).catch(()=>{});
       setChatHistoryLoading(false);setHistoryReadyChat(id);
       // Read receipts are updated from messages actually shown in the viewport.
-      } catch (error) { if(alive){setChatHistoryLoading(false);setNotice(error instanceof Error?error.message:'Ошибка обновления чата');} }
-      finally { refreshing=false; firstLoadPending=false; }
+      historyFailures=0;
+      } catch (error) {
+        if(!native)historyFailures=Math.min(5,historyFailures+1);
+        if(alive){setChatHistoryLoading(false);setNotice(error instanceof Error?error.message:'Ошибка обновления чата');}
+      } finally {
+        if(!native)nextHistoryPollAt=Date.now()+(historyFailures?Math.min(60000,3000*2**historyFailures):historyRealtime?30000:5000);
+        refreshing=false;firstLoadPending=false;
+      }
     };
     // Read cache before the first network fetch so we never flash "no messages".
     void readChatHistory<Message>(user.id,id).then(snapshot=>{
       if(!alive||!snapshot?.messages.length)return;
-      const saved=snapshot.messages;
-      historyOldest.current=saved[0];historyNewest.current=saved[saved.length-1];setNewerHistory(!!snapshot.hasNewer);
-      setMessages(saved);
       const readAt=readCache.current[id]>snapshot.readAt?readCache.current[id]:snapshot.readAt;
+      const visible=visibilityFilter.current;
+      const candidate=!native&&readAt?snapshot.messages.findIndex(m=>!m.deleted_at&&!visible.hiddenMessages.includes(m.id)&&m.sender_id!==user.id&&chatTimeKey(m.created_at)>chatTimeKey(readAt)&&(!visible.clearedChats[id]||chatTimeKey(m.created_at)>chatTimeKey(visible.clearedChats[id]))):-1;
+      const offset=candidate>=0?Math.max(0,candidate-unreadBeforeSize):Math.max(0,snapshot.messages.length-historyPageSize);
+      const saved=native?snapshot.messages:snapshot.messages.slice(offset,offset+historyPageSize);
+      historyOldest.current=saved[0];historyNewest.current=saved[saved.length-1];setNewerHistory(!!snapshot.hasNewer||(!native&&offset+saved.length<snapshot.messages.length));
+      setMessages(saved);
       const unreadIndex=saved.findIndex(m=>m.sender_id!==user.id&&m.created_at>readAt);
       const anchorIndex=unreadIndex>=0?Math.max(0,unreadIndex-1):saved.length-1;
       setChatReadingEntry({chatId:id,readAt,firstUnreadId:unreadIndex>=0?saved[unreadIndex].id:null,anchorId:saved[anchorIndex]?.id||null});
@@ -2354,9 +2404,17 @@ export default function Home() {
         return exists?without.map(x=>x.id===m.id?m:x):[...without,m].sort(compareChatMessages);
       });
       // The viewport scan acknowledges messages only after they are actually shown.
-    }).subscribe(status => { if (status === 'SUBSCRIBED') void refresh(); });
-    const interval = window.setInterval(() => { void refresh(); }, 3000);
-    const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
+    }).subscribe(status=>{
+      const wasLive=historyRealtime;
+      historyRealtime=status==='SUBSCRIBED';
+      if(!native&&!historyFailures&&wasLive!==historyRealtime)nextHistoryPollAt=0;
+      if(historyRealtime||(!native&&wasLive))void refresh();
+    });
+    const interval=window.setInterval(()=>void refresh(),native?3000:1000);
+    const onVisible=(event:Event)=>{if(document.visibilityState==='visible'){
+      if(event.type==='online'||!historyFailures)nextHistoryPollAt=0;
+      void refresh();
+    }};
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('online',onVisible);
     return () => {
@@ -2383,7 +2441,7 @@ export default function Home() {
     if(!supabase||!user||!activeChat||historyPaging.current||!(forward?historyNewer.current:historyHasMore))return;
     const id=activeChat,generation=historyGeneration.current,cursor=(forward?historyNewest.current:historyOldest.current)||(forward?visibleMessages[visibleMessages.length-1]:visibleMessages[0]);
     if(!cursor)return;
-    const scrollPageSize=isNativeMediaRuntime()?120:50;
+    const scrollPageSize=isNativeMediaRuntime()?120:30;
     historyPaging.current=true;
     setHistoryLoadingMore(true);
     const root=scrollRef.current;
@@ -2610,7 +2668,9 @@ export default function Home() {
         localStorage.setItem(key,JSON.stringify(cursor));if(data.length<200)break;
       }
     }catch{/* Retry without advancing cursor on storage/network failures. */}finally{running=false;}};
-    void reconcile();const timer=setInterval(()=>void reconcile(),15000);const resumed=()=>{if(document.visibilityState==='visible')void reconcile();};document.addEventListener('visibilitychange',resumed);
+    const native=isNativeMediaRuntime();
+    const resumed=()=>{if(document.visibilityState==='visible'&&navigator.onLine!==false)void reconcile();};
+    resumed();const timer=setInterval(resumed,native?15000:45000);document.addEventListener('visibilitychange',resumed);
     return()=>{active=false;clearInterval(timer);document.removeEventListener('visibilitychange',resumed);};
   },[user?.id]);
   const visibleMessages=messages.filter(m=>m.conversation_id===activeChat&&!serverDeleted.current.has(m.id)&&!m.deleted_at && !hiddenMessages.includes(m.id) && (!activeChat || !clearedChats[activeChat] || m.created_at>clearedChats[activeChat]));
@@ -2622,7 +2682,7 @@ export default function Home() {
   },[activeChat,historyReadyChat,visibleMessages.length,historyLoadingMore,historyHasNewer,historyHasMore]);
   const reactionChat = authGate==='verified' && !isNativeMediaRuntime() ? activeChat : null;
   const reactionIds = reactionChat ? visibleMessages.filter(m=>/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(m.id)).map(m=>m.id).join(',') : '';
-  const reactions = useMessageReactions(supabase,reactionChat,user?.id || null,reactionIds);
+  const reactions = useMessageReactions(supabase,reactionChat,user?.id || null,reactionIds,!isNativeMediaRuntime());
   const reactionIdSet = useMemo(()=>new Set(reactionIds.split(',')),[reactionIds]);
   const canReact = (m:Message) => reactions.ready && reactionChat===m.conversation_id && !m.deleted_at && reactionIdSet.has(m.id);
   async function chooseReaction(m:Message,emoji:ReactionEmoji) {

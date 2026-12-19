@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { chatDeadline } from '../lib/chat-recovery';
 import { createPortal } from 'react-dom';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import ConnectCallAvatar, { loadCallAvatarUrls } from './ConnectCallAvatar';
@@ -111,6 +112,9 @@ export default function ConnectCallsHub() {
   const [contactSearch, setContactSearch] = useState('');
   const pushedRef = useRef(new Set<string>());
   const refreshGeneration = useRef(0);
+  const historyOwner=useRef(userId);historyOwner.current=userId;
+  const historyWork=useRef<{owner:string|null;busy:boolean;pending:boolean;last:number;next:number;failures:number;timer?:number}>({owner:null,busy:false,pending:false,last:0,next:0,failures:0});
+  const historyPeople=useRef<{owner:string|null;key:string;until:number}>({owner:null,key:'',until:0});
 
   useEffect(() => {
     if (!userId) { setLastViewed(0); return; }
@@ -181,37 +185,61 @@ export default function ConnectCallsHub() {
     return()=>document.removeEventListener('pointerdown',close);
   },[callMenuOpen]);
 
-  const refresh = useCallback(async () => {
-    if (!client || !userId) return;
-    const generation = ++refreshGeneration.current;
-    setLoading(true);
-    const { data, error: loadError } = await client.from('connect_calls')
-      .select('id,conversation_id,caller_id,callee_id,status,created_at,answered_at,ended_at')
-      .or(`caller_id.eq.${userId},callee_id.eq.${userId}`)
-      .order('created_at', { ascending: false }).limit(150);
-    if (generation !== refreshGeneration.current) return;
-    if (loadError) {
-      setError('Не удалось загрузить историю звонков.');
-      setLoading(false);
-      return;
+  const refresh = useCallback(async function refreshHistory(force=false) {
+    if (!client || !userId || historyOwner.current!==userId) return;
+    const native=Boolean(window.ConnectAndroid);
+    if(historyWork.current.owner!==userId){
+      window.clearTimeout(historyWork.current.timer);
+      historyWork.current={owner:userId,busy:false,pending:false,last:0,next:0,failures:0};
     }
-    setError('');
-    const rows = (data || []) as Call[];
-    setCalls(rows);
-    const ids = Array.from(new Set(rows.map(c => c.caller_id === userId ? c.callee_id : c.caller_id)));
-    if (ids.length) {
-      const people = await client.from('profiles').select('id,display_name,avatar_path').in('id', ids);
-      if (generation !== refreshGeneration.current) return;
-      if (people.data) {
-        const profiles = people.data as Profile[];
-        setNames(Object.fromEntries(profiles.map(p => [p.id, p.display_name])));
-        const photos = await loadCallAvatarUrls(client, profiles);
-        if (generation !== refreshGeneration.current) return;
-        setAvatarUrls(previous => ({...previous, ...photos}));
+    const work=historyWork.current;
+    const again=(delay:number)=>{window.clearTimeout(work.timer);work.timer=window.setTimeout(()=>void refreshHistory(),Math.max(100,delay));};
+    if(!native){
+      if(navigator.onLine===false)return;
+      if(work.busy){work.pending=true;return;}
+      if(!force&&Date.now()<work.next){again(work.next-Date.now());return;}
+      window.clearTimeout(work.timer);work.busy=true;work.last=Date.now();
+    }
+    const generation = ++refreshGeneration.current;
+    const valid=()=>generation===refreshGeneration.current&&historyOwner.current===userId&&(!native?historyWork.current===work:true);
+    setLoading(true);
+    try {
+      const query=client.from('connect_calls').select('id,conversation_id,caller_id,callee_id,status,created_at,answered_at,ended_at')
+        .or('caller_id.eq.'+userId+',callee_id.eq.'+userId).order('created_at',{ascending:false}).limit(150);
+      const {data,error:loadError}=await (native?query:chatDeadline(signal=>query.abortSignal(signal)));
+      if(!valid())return;
+      if(loadError)throw loadError;
+      work.failures=0;
+      setError('');
+      const rows=(data||[]) as Call[];setCalls(rows);
+      const ids=Array.from(new Set(rows.map(c=>c.caller_id===userId?c.callee_id:c.caller_id))).sort();
+      const key=ids.join(',');
+      if(ids.length){
+        const cached=historyPeople.current;
+        if(native||cached.owner!==userId||cached.key!==key||Date.now()>=cached.until){
+          const profilesQuery=client.from('profiles').select('id,display_name,avatar_path').in('id',ids);
+          const people=await (native?profilesQuery:chatDeadline(signal=>profilesQuery.abortSignal(signal)));
+          if(!valid())return;
+          if(people.data){
+            historyPeople.current={owner:userId,key,until:Date.now()+120000};
+            const profiles=people.data as Profile[];
+            setNames(Object.fromEntries(profiles.map(p=>[p.id,p.display_name])));
+            const photos=await loadCallAvatarUrls(client,profiles);
+            if(valid())setAvatarUrls(previous=>({...previous,...photos}));
+          }
+        }
+      }else{historyPeople.current={owner:userId,key:'',until:0};setNames({});setAvatarUrls({});}
+    } catch {
+      if(valid()){work.failures=Math.min(5,work.failures+1);setError('Не удалось загрузить историю звонков.');}
+    } finally {
+      if(valid())setLoading(false);
+      if(!native&&historyWork.current===work){
+        work.busy=false;
+        work.next=Date.now()+(work.failures?Math.min(60000,2000*2**work.failures):1000);
+        if(work.pending){work.pending=false;again(work.next-Date.now());}
       }
-    } else { setNames({}); setAvatarUrls({}); }
-    setLoading(false);
-  }, [client, userId]);
+    }
+  },[client,userId]);
 
   // Match Connect's Contacts screen: all current unblocked profiles, excluding self.
   // Do not treat old conversations as an address book: blocked/deleted peers can remain
@@ -296,7 +324,7 @@ export default function ConnectCallsHub() {
 
   useEffect(() => {
     if (!client || !userId) return;
-    let alive = true;
+    let alive = true, historyRealtime=false;
     const subscription = client.channel(`connect-call-history-${userId}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'connect_calls', filter: `caller_id=eq.${userId}` }, event => {
         if (!alive) return;
@@ -307,7 +335,7 @@ export default function ConnectCallsHub() {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'connect_calls', filter: `callee_id=eq.${userId}` }, () => { if (alive) void refresh(); })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'connect_calls', filter: `caller_id=eq.${userId}` }, () => { if (alive) void refresh(); })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'connect_calls', filter: `callee_id=eq.${userId}` }, () => { if (alive) void refresh(); })
-      .subscribe();
+      .subscribe(status=>{historyRealtime=status==='SUBSCRIBED';if(historyRealtime&&!window.ConnectAndroid&&alive)void refresh();});
     void refresh();
 
     // Fallback: the caller's button emits this event before its RPC creates the call.
@@ -329,7 +357,9 @@ export default function ConnectCallsHub() {
     const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
-    const polling = window.setInterval(onVisible, 20000);
+    const polling=window.setInterval(()=>{
+      if(window.ConnectAndroid||!historyRealtime||Date.now()-historyWork.current.last>=60000)onVisible();
+    },20000);
     const onServiceWorker = (event: MessageEvent) => {
       if (event.data?.type === 'CONNECT_INCOMING_CALL') void refresh();
       if (event.data?.type === 'CONNECT_OPEN_CALLS') { openCalls(); setFilter('missed'); }
@@ -342,6 +372,8 @@ export default function ConnectCallsHub() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
       window.clearInterval(polling);
+      if(historyWork.current.owner===userId){window.clearTimeout(historyWork.current.timer);historyWork.current={owner:null,busy:false,pending:false,last:0,next:0,failures:0};}
+      refreshGeneration.current++;
       navigator.serviceWorker?.removeEventListener('message', onServiceWorker);
       void client.removeChannel(subscription);
     };
@@ -528,7 +560,7 @@ export default function ConnectCallsHub() {
         <button type="button" aria-pressed={filter === 'missed'} onClick={() => setFilter('missed')}>Пропущенные</button>
       </div>
       <div className="connect-call-history-scroll">
-        {error ? <div className="connect-call-history-empty" role="alert">{error}<div><button type="button" onClick={() => void refresh()}>Повторить</button></div></div> :
+        {error ? <div className="connect-call-history-empty" role="alert">{error}<div><button type="button" onClick={() => void refresh(true)}>Повторить</button></div></div> :
           list.length === 0 ? <div className="connect-call-history-empty">{loading ? 'Загружаем звонки…' : filter === 'missed' ? 'Пропущенных звонков нет' : 'Звонков пока нет'}</div> :
           <div className="connect-call-history-list">{list.map(call => {
             const outgoing = call.caller_id === userId;

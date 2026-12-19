@@ -4,10 +4,10 @@ const test=require('node:test');
 const {PGlite}=require('@electric-sql/pglite');
 const uuid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 
-test('PWA pages of 50 retain the unread anchor and native keeps its current limits',()=>{
+test('PWA pages of 30 retain the unread anchor and native keeps its current limits',()=>{
   const s=fs.readFileSync('app/page.tsx','utf8');
-  assert.match(s,/const historyPageSize=isNativeMediaRuntime\(\)\?200:50/);
-  assert.match(s,/const scrollPageSize=isNativeMediaRuntime\(\)\?120:50/);
+  assert.match(s,/const historyPageSize=isNativeMediaRuntime\(\)\?200:30/);
+  assert.match(s,/const scrollPageSize=isNativeMediaRuntime\(\)\?120:30/);
   assert.match(s,/limit\(historyPageSize-unreadBeforeSize\)/);
   assert.match(s,/incoming\.length===historyPageSize/);
   assert.match(s,/limit\(scrollPageSize\)/);
