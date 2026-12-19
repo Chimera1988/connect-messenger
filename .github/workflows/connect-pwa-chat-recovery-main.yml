@@ -1,0 +1,639 @@
+name: Connect PWA | Chat recovery on main
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-chat-recovery-main.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-chat-recovery-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+jobs:
+  verify-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium
+      - name: Require matching Chromium
+        run: node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath())"
+      - name: Apply exact PWA changes
+        env:
+          CONNECT_PWA_PATCH: |2
+            diff --git a/app/page.tsx b/app/page.tsx
+            index f6a9dd1..a570197 100644
+            --- a/app/page.tsx
+            +++ b/app/page.tsx
+            @@ -16,6 +16,7 @@ import { prefetchCachedMedia, prefetchChatAudio, prefetchStickerWebp } from '../
+             import { readChatHistory, prewarmChatHistory, readOlderChatHistory, readNewerChatHistory, writeChatHistory, wipeChatHistory, dropCachedMessage, dropCachedMessageById, wipeUserHistory } from '../lib/chat-history-cache';
+             import {compareChatMessages,chatTimeKey} from '../lib/chat-order';
+             import { makePhotoPreview, photoPreviewPath, supportsPhotoPreview } from '../lib/chat-thumbnails';
+            +import { chatDeadline, missingPhotoThumbnail } from '../lib/chat-recovery';
+             import { connectOptimizeMedia } from '../lib/connect-media-optimizer'; // CONNECT_PWA_SAFE_MEDIA_OPTIMIZATION_V1_20261115
+             import { prepareStickerFile } from '../lib/sticker-webp'; // CONNECT_PWA_STICKER_WEBP_EDITOR_20261115
+             import { convertStickerWebpOnServer } from '../lib/sticker-webp-transport'; // CONNECT_PWA_STICKER_BINARY_TRANSPORT_FIX4_20261115
+            @@ -51,7 +52,14 @@ const supabaseFetch: typeof fetch = (input, init) => {
+                 ? window.location.origin + '/supabase/' + original.slice(supabaseUrl.length + 1)
+                 : original;
+               // Preserve headers, method and body when the SDK passes a Request object.
+            -  return fetch(input instanceof Request ? new Request(proxied, input) : proxied, init);
+            +  const target=input instanceof Request ? new Request(proxied, input) : proxied;
+            +  const path=original.startsWith(supabaseUrl+'/')?new URL(original).pathname:'';
+            +  // Keep the deadline scoped to chat traffic. Large resumable uploads use their own watchdog.
+            +  const limit=path.startsWith('/storage/v1/object/sign/')?10000:
+            +    path.startsWith('/storage/v1/object/')?(path.endsWith('__thumb.webp')?8000:45000):
+            +    /^(?:\/rest\/v1\/(?:messages|conversation_user_state)(?:\/|$)|\/auth\/v1\/)/.test(path)?15000:0;
+            +  if(!limit)return fetch(target,init);
+            +  return chatDeadline(signal=>fetch(target,{...init,signal}),limit,init?.signal??(target instanceof Request?target.signal:undefined));
+             };
+             // Signed media URLs are used directly by <img>, <audio>, <video> and fetch().
+             // The SDK custom fetch cannot intercept those browser requests, so route them
+            @@ -89,6 +97,7 @@ const signedMediaLinks=createSignedMediaCache({
+               sign:async(_viewer,bucket,path)=>{
+                 if(!supabase)return;
+                 const {data,error}=await supabase.storage.from(bucket).createSignedUrl(path,3600);
+            +    if(missingPhotoThumbnail(bucket,path,error))return null;
+                 return !error&&data?.signedUrl?mediaUrl(data.signedUrl):undefined;
+               },
+             });
+            @@ -1450,8 +1459,10 @@ export default function Home() {
+                 if (!supabase || !user || !activeChat || busy) return;
+                 const body=stickerBody(pack,id);if (!stickerFromBody(body)) return;
+                 setBusy(true);setNotice('');
+            -    const {data,error}=await supabase.from('messages').insert({conversation_id:activeChat,sender_id:user.id,body,reply_to:replyTo?.id||null}).select(MESSAGE_COLUMNS).single();
+            -    setBusy(false);
+            +    const result=await chatDeadline(signal=>supabase.from('messages').insert({conversation_id:activeChat,sender_id:user.id,body,reply_to:replyTo?.id||null}).select(MESSAGE_COLUMNS).abortSignal(signal).single())
+            +      .catch(()=>({data:null,error:{message:'Сервер не ответил. Проверь чат перед повтором.'}}))
+            +      .finally(()=>setBusy(false));
+            +    const {data,error}=result;
+                 if (error || !data){setNotice('Не удалось отправить стикер: '+(error?.message||'Ошибка'));return;}
+                 setReplyTo(null);setStickerPicker(false);
+                 const key=pack+':'+id;
+            @@ -1624,6 +1635,15 @@ export default function Home() {
+                   window.clearInterval(timer);
+                 };
+               },[verifyAuth,denyPrivateAccess]);
+            +  useEffect(()=>{
+            +    if(connectionStatus!=='reconnecting')return;
+            +    let running=false;
+            +    const retry=window.setInterval(()=>{
+            +      if(running||document.visibilityState!=='visible'||navigator.onLine===false)return;
+            +      running=true;void verifyAuth().finally(()=>{running=false;});
+            +    },15000);
+            +    return()=>window.clearInterval(retry);
+            +  },[connectionStatus,verifyAuth]);
+             
+               // Re-register the current FCM token after login or token rotation, not only
+               // when the user manually opens the notification settings screen.
+            @@ -1834,8 +1854,10 @@ export default function Home() {
+                   return;
+                 }
+                 setBusy(true);
+            -    const {error}=await supabase.from('messages').insert({conversation_id:activeChat,sender_id:user.id,body:`[[connect-custom-sticker:${st.id}]]`,reply_to:replyTo?.id||null});
+            -    setBusy(false);if(error)setNotice(error.message);else{setStickerPicker(false);setReplyTo(null);}
+            +    const {error}=await chatDeadline(signal=>supabase.from('messages').insert({conversation_id:activeChat,sender_id:user.id,body:`[[connect-custom-sticker:${st.id}]]`,reply_to:replyTo?.id||null}).abortSignal(signal))
+            +      .catch(()=>({error:{message:'Сервер не ответил. Проверь чат перед повтором.'}}))
+            +      .finally(()=>setBusy(false));
+            +    if(error)setNotice(error.message);else{setStickerPicker(false);setReplyTo(null);}
+               }
+               async function inviteMember(){
+                 if(!inviteEmail.trim()||busy)return;
+            @@ -2136,9 +2158,9 @@ export default function Home() {
+                   if (firstLoad) firstLoadPending = true;
+                   try {
+                   const [messageResult, entryStateResult] = await Promise.all([
+            -        (()=>{let query=supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null);const upper=historyNewest.current;if(!firstLoad&&historyNewer.current&&upper)query=query.or(`created_at.lt.${upper.created_at},and(created_at.eq.${upper.created_at},id.lte.${upper.id})`);return query.order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200);})(),
+            -        firstLoad ? supabase.from('conversation_user_state').select('last_read_at')
+            -          .eq('conversation_id', id).eq('user_id', user.id).maybeSingle() : Promise.resolve(null),
+            +        (()=>{let query=supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null);const upper=historyNewest.current;if(!firstLoad&&historyNewer.current&&upper)query=query.or(`created_at.lt.${upper.created_at},and(created_at.eq.${upper.created_at},id.lte.${upper.id})`);return chatDeadline(signal=>query.order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200).abortSignal(signal));})(),
+            +        firstLoad ? chatDeadline(signal=>supabase.from('conversation_user_state').select('last_read_at')
+            +          .eq('conversation_id', id).eq('user_id', user.id).abortSignal(signal).maybeSingle()) : Promise.resolve(null),
+                   ]);
+                   refreshing = false;
+                   if (!alive) return;
+            @@ -2150,16 +2172,16 @@ export default function Home() {
+                     const readAt=[readCache.current[id]||'',entryStateResult?.data?.last_read_at||''].sort((a,b)=>chatTimeKey(a).localeCompare(chatTimeKey(b)))[1];
+                     const latest=incoming[incoming.length-1],cachedUpper=historyNewest.current,recent=incoming;let restoredCached=false;
+                     if(cachedUpper&&(historyNewer.current||historyTouched.current)){
+            -          const {data:windowRows,error:windowError}=await supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${cachedUpper.created_at},and(created_at.eq.${cachedUpper.created_at},id.lte.${cachedUpper.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200);
+            +          const {data:windowRows,error:windowError}=await chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${cachedUpper.created_at},and(created_at.eq.${cachedUpper.created_at},id.lte.${cachedUpper.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200).abortSignal(signal));
+                       if(windowError)throw windowError;if(!alive)return;incoming=((windowRows||[])as Message[]).reverse();
+                       if(incoming.length){restoredCached=true;setNewerHistory(!!latest&&compareChatMessages(latest,incoming[incoming.length-1])>0);}else{incoming=recent;recentered=true;setNewerHistory(false);}
+                     }
+                     if(!restoredCached&&readAt&&latest?.sender_id!==user.id&&incoming.length&&chatTimeKey(incoming[0].created_at)>chatTimeKey(readAt)){
+            -          const {data:unreadRow,error:unreadError}=await supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).neq('sender_id',user.id).gt('created_at',readAt).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(1).maybeSingle();
+            +          const {data:unreadRow,error:unreadError}=await chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).neq('sender_id',user.id).gt('created_at',readAt).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(1).abortSignal(signal).maybeSingle());
+                       if(unreadError)throw unreadError;if(!alive)return;
+                       if(unreadRow){const anchor=unreadRow as Message;const [before,after]=await Promise.all([
+            -            supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.lt.${anchor.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(30),
+            -            supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.gt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.gte.${anchor.id})`).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(170)
+            +            chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.lt.${anchor.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(30).abortSignal(signal)),
+            +            chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.gt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.gte.${anchor.id})`).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(170).abortSignal(signal))
+                       ]);if(before.error||after.error)throw before.error||after.error;if(!alive)return;
+                         incoming=[...((before.data||[])as Message[]).reverse(),...(after.data||[])as Message[]];recentered=true;
+                         setNewerHistory(!!latest&&!!incoming.length&&compareChatMessages(latest,incoming[incoming.length-1])>0);
+            @@ -2248,7 +2270,9 @@ export default function Home() {
+                 const interval = window.setInterval(() => { void refresh(); }, 3000);
+                 const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
+                 document.addEventListener('visibilitychange', onVisible);
+            +    window.addEventListener('online',onVisible);
+                 return () => {
+            +      window.removeEventListener('online',onVisible);
+                   historyGeneration.current++;
+                   alive = false; window.clearInterval(interval); document.removeEventListener('visibilitychange', onVisible);
+                   if (scrollCheckFrame.current !== null) cancelAnimationFrame(scrollCheckFrame.current);
+            @@ -2837,8 +2861,13 @@ const currentName = selected?.other?.display_name || 'Собеседник';
+                 const body=draft.trim(),chat=activeChat,reply=replyTo?.id||null;
+                 setBusy(true);setNotice('');
+                 if(editing){
+            -      const {error}=await supabase.from('messages').update({body}).eq('id',editing.id).eq('sender_id',user.id);
+            -      setBusy(false);if(error){setNotice('Не удалось изменить: '+error.message);return;}
+            +      try {
+            +        const {error}=await chatDeadline(signal=>supabase.from('messages').update({body}).eq('id',editing.id).eq('sender_id',user.id).abortSignal(signal));
+            +        if(error)throw error;
+            +      } catch(error) {
+            +        setNotice('Не удалось подтвердить изменение сообщения. Проверь чат перед повтором.');
+            +        return;
+            +      } finally {setBusy(false);}
+                   setMessages(prev=>prev.map(m=>m.id===editing.id?{...m,body,edited_at:new Date().toISOString()}:m));
+                   cancelCompose();return;
+                 }
+            @@ -2850,16 +2879,18 @@ const currentName = selected?.other?.display_name || 'Собеседник';
+                 setMessages(prev=>[...prev,optimistic].sort(compareChatMessages));
+                 setDraft('');setReplyTo(null);lastKeypress.current=0;void updateTyping(chat,false);
+                 requestAnimationFrame(()=>{const el=scrollRef.current;if(el&&activeChat===chat)el.scrollTop=el.scrollHeight;});
+            -    const {data,error}=await supabase.from('messages').insert({conversation_id:chat,sender_id:user.id,body,reply_to:reply}).select(MESSAGE_COLUMNS).single();
+            -    setBusy(false);
+            -    if(error||!data){
+            +    let m:Message;
+            +    try {
+            +      const {data,error}=await chatDeadline(signal=>supabase.from('messages').insert({conversation_id:chat,sender_id:user.id,body,reply_to:reply}).select(MESSAGE_COLUMNS).abortSignal(signal).single());
+            +      if(error||!data)throw error||Error('Не удалось отправить');
+            +      m=data as Message;
+            +    } catch(error) {
+                   setMessages(prev=>prev.filter(m=>m.id!==tempId));
+            -      if(activeChat===chat){setDraft(current=>current||body);setReplyTo(current=>current||replyTo);}
+            -      setNotice('Не удалось отправить: '+(error?.message||'Ошибка'));
+            +      if(activeChatRef.current===chat&&activePreviewUser.current===user.id){setDraft(current=>current||body);setReplyTo(current=>current||replyTo);}
+            +      setNotice('Не удалось подтвердить отправку. Проверь чат перед повтором.');
+                   if(optimisticSend.current?.id===tempId)optimisticSend.current=null;
+                   return;
+            -    }
+            -    const m=data as Message;
+            +    } finally {setBusy(false);}
+                 if(optimisticSend.current?.id===tempId)optimisticSend.current=null;
+                 setMessages(prev=>{
+                   const without=prev.filter(x=>x.id!==tempId);
+            @@ -3096,16 +3127,71 @@ const currentName = selected?.other?.display_name || 'Собеседник';
+                   setPendingFiles([]);
+                   return;
+                 }
+            -    if(media.length===1){await sendAttachment(media[0]);setPendingFiles([]);return}
+            +    if(media.length===1){if(await sendAttachment(media[0]))setPendingFiles(prev=>prev.filter(file=>file!==media[0]));return}
+                 await sendAlbum(media);
+               }
+            +  async function storePhotoAttachment(
+            +    client:NonNullable<typeof supabase>,path:string,file:File,
+            +  ):Promise<string>{
+            +    const size=await chatDeadline(()=>connectImageFileSize(file),8000).catch(()=>null);
+            +    if(!size||size.width>=100000||size.height>=100000)return path;
+            +    const preview=await chatDeadline(()=>makePhotoPreview(file),8000).catch(()=>null);
+            +    if(!preview)return path;
+            +    const originalPath=path+`__img_${size.width}x${size.height}`;
+            +    try {
+            +      const {error}=await chatDeadline(()=>client.storage.from('connect-attachments').upload(
+            +        photoPreviewPath(originalPath),preview,{contentType:'image/webp',upsert:false}
+            +      ),8000);
+            +      if(!error)return originalPath;
+            +    } catch { /* Optional thumbnail: use the original, without advertising a nonexistent preview. */ }
+            +    return path;
+            +  }
+            +  async function uploadChatFile(
+            +    client:NonNullable<typeof supabase>,path:string,file:File,accessToken:string,onProgress:(value:number)=>void,
+            +  ){
+            +    const contentType=file.type||'application/octet-stream';
+            +    if(file.size<=6*1024*1024){
+            +      const {error}=await chatDeadline(()=>client.storage.from('connect-attachments')
+            +        .upload(path,file,{contentType,upsert:false}),50000);
+            +      if(error)throw error;
+            +      return;
+            +    }
+            +    await new Promise<void>((resolve,reject)=>{
+            +      let timer:ReturnType<typeof setTimeout>;
+            +      let settled=false;
+            +      const finish=(error?:unknown)=>{
+            +        if(settled)return;
+            +        settled=true;clearTimeout(timer);
+            +        if(error)reject(error);else resolve();
+            +      };
+            +      const arm=()=>{
+            +        clearTimeout(timer);
+            +        timer=setTimeout(()=>{
+            +          finish(new DOMException('Загрузка остановилась: сервер не ответил','TimeoutError'));
+            +          void upload.abort().catch(()=>{});
+            +        },75000);
+            +      };
+            +      const upload=new tus.Upload(file,{
+            +        endpoint:useSupabaseProxy?window.location.origin+'/supabase-storage/storage/v1/upload/resumable':`${supabaseUrl.replace('.supabase.co','.storage.supabase.co')}/storage/v1/upload/resumable`,
+            +        retryDelays:[0,3000,5000,10000,20000],headers:{authorization:`Bearer ${accessToken}`,'x-upsert':'false'},
+            +        uploadDataDuringCreation:true,removeFingerprintOnSuccess:true,
+            +        metadata:{bucketName:'connect-attachments',objectName:path,contentType},chunkSize:6*1024*1024,
+            +        onError:finish,onSuccess:()=>finish(),onProgress:(done,total)=>{
+            +          if(settled)return;
+            +          arm();if(total>0)onProgress(done/total);
+            +        },
+            +      });
+            +      arm();
+            +      try{upload.start();}catch(error){finish(error);}
+            +    });
+            +  }
+               async function sendAlbum(files:File[]){
+                 if(!supabase||!user||!activeChat||busy||files.length<2)return;
+                 const client=supabase,uid=user.id,chatId=activeChat;
+                 setBusy(true);setUploadProgress(0);setNotice('');
+                 const items:AlbumItem[]=[];
+                 try{
+            -      const {data:{session}}=await client.auth.getSession();
+            +      const {data:{session}}=await chatDeadline(()=>client.auth.getSession());
+                   if(!session)throw Error('Сессия завершена');
+                   for(let i=0;i<files.length;i++){
+                     let file=files[i];
+            @@ -3113,13 +3199,9 @@ const currentName = selected?.other?.display_name || 'Собеседник';
+                     const prepared=await connectOptimizeMedia(file,{native:isNativeMediaRuntime(),onProgress:f=>setUploadProgress(Math.round(((i+f*.35)/files.length)*100))});
+                     file=prepared.file;
+                     let path=`${chatId}/${uid}/${crypto.randomUUID()}`;
+            -        let thumb:Blob|null=null,poster:Blob|null=null;
+            +        let poster:Blob|null=null;
+                     if(file.type.startsWith('image/') && file.type!=='image/gif'){
+            -          const size=await connectImageFileSize(file);
+            -          if(size&&size.width<100000&&size.height<100000){
+            -            path+=`__img_${size.width}x${size.height}`;
+            -            thumb=await makePhotoPreview(file);
+            -          }
+            +          path=await storePhotoAttachment(client,path,file);
+                     } else if(file.type.startsWith('video/')){
+                       const info=await connectVideoFilePreview(file);
+                       if(info&&info.size.width<100000&&info.size.height<100000){
+            @@ -3127,40 +3209,27 @@ const currentName = selected?.other?.display_name || 'Собеседник';
+                         poster=info.poster;
+                       }
+                     }
+            -        if(file.size<=6*1024*1024){
+            -          const {error}=await client.storage.from('connect-attachments').upload(path,file,{contentType:file.type||'application/octet-stream',upsert:false});
+            -          if(error)throw error;
+            -        }else{
+            -          await new Promise<void>((resolve,reject)=>{
+            -            const upload=new tus.Upload(file,{
+            -              endpoint:useSupabaseProxy?window.location.origin+'/supabase-storage/storage/v1/upload/resumable':`${supabaseUrl.replace('.supabase.co','.storage.supabase.co')}/storage/v1/upload/resumable`,
+            -              retryDelays:[0,3000,5000,10000,20000],headers:{authorization:`Bearer ${session.access_token}`,'x-upsert':'false'},
+            -              uploadDataDuringCreation:true,removeFingerprintOnSuccess:true,
+            -              metadata:{bucketName:'connect-attachments',objectName:path,contentType:file.type||'application/octet-stream'},chunkSize:6*1024*1024,
+            -              onError:reject,onSuccess:()=>resolve(),onProgress:(done,total)=>setUploadProgress(Math.round(((i+done/total)/files.length)*100))
+            -            });upload.start();
+            -          });
+            -        }
+            -        if(thumb)await client.storage.from('connect-attachments').upload(photoPreviewPath(path),thumb,{contentType:'image/webp',upsert:false}).catch(()=>{});
+            -        if(poster)await client.storage.from('connect-attachments').upload(path+'__poster.jpg',poster,{contentType:'image/jpeg',upsert:false}).catch(()=>{});
+            +        await uploadChatFile(client,path,file,session.access_token,f=>setUploadProgress(Math.round(((i+f)/files.length)*100)));
+            +        if(poster)void client.storage.from('connect-attachments').upload(path+'__poster.jpg',poster,{contentType:'image/jpeg',upsert:false}).catch(()=>{});
+                     items.push({path,name:file.name.slice(0,240),kind:file.type.startsWith('video/')?'video':'image'});
+                     setUploadProgress(Math.round((i+1)/files.length*100));
+                   }
+            -      const {data,error}=await client.from('messages').insert({conversation_id:chatId,sender_id:uid,body:ALBUM_PREFIX+JSON.stringify(items)+']]',reply_to:replyTo?.id||null}).select(MESSAGE_COLUMNS).single();
+            +      const {data,error}=await chatDeadline(signal=>client.from('messages').insert({conversation_id:chatId,sender_id:uid,body:ALBUM_PREFIX+JSON.stringify(items)+']]',reply_to:replyTo?.id||null}).select(MESSAGE_COLUMNS).abortSignal(signal).single());
+                   if(error||!data)throw error||Error('Не удалось создать альбом');
+                   const m=data as Message;
+                   setMessages(prev=>prev.some(x=>x.id===m.id)?prev:[...prev,m]);
+                   setLatest(prev=>({...prev,[chatId]:m}));
+                   setReplyTo(null);setPendingFiles([]);
+            -      const urls=await Promise.all(items.map(async x=>({path:x.path,url:await resolveAttachmentMedia(x.path,uid)})));
+            -      setAttachmentUrls(prev=>{if(mediaCacheOwner()!==uid)return prev;const next={...prev};urls.forEach(x=>{if(x.url)next[x.path]=x.url});return next});
+            +      void Promise.allSettled(items.map(async x=>({path:x.path,url:await resolveAttachmentMedia(x.path,uid)}))).then(urls=>{
+            +        setAttachmentUrls(prev=>{if(mediaCacheOwner()!==uid)return prev;const next={...prev};urls.forEach(x=>{if(x.status==='fulfilled'&&x.value.url)next[x.value.path]=x.value.url});return next;});
+            +      });
+                   requestAnimationFrame(()=>{if(scrollRef.current)scrollRef.current.scrollTop=scrollRef.current.scrollHeight});
+                 }catch(e){setNotice('Не удалось отправить альбом: '+(e instanceof Error?e.message:String(e)))}
+                 finally{setBusy(false);setUploadProgress(null)}
+               }
+               async function sendAttachment(file: File, kindOverride?: 'audio') {
+            -    if (!supabase || !user || !activeChat || busy) return;
+            -    if (file.size < 1 || file.size > 100*1024*1024) {setNotice('Максимальный размер файла — 100 МБ');return;}
+            +    if (!supabase || !user || !activeChat || busy) return false;
+            +    if (file.size < 1 || file.size > 100*1024*1024) {setNotice('Максимальный размер файла — 100 МБ');return false;}
+                 const chatId=activeChat;
+                 const kind = kindOverride || (file.type.startsWith('image/')?'image':file.type.startsWith('video/')?'video':'file');
+                 let path=`${chatId}/${user.id}/${crypto.randomUUID()}`;
+            @@ -3176,17 +3245,8 @@ const currentName = selected?.other?.display_name || 'Собеседник';
+                     const localVoiceUrl=URL.createObjectURL(file);
+                     void prewarmChatWave(user.id,path,localVoiceUrl,file.size).finally(()=>URL.revokeObjectURL(localVoiceUrl));
+                   }
+            -      // The dimensions travel with the storage path, so the recipient can reserve
+            -      // an accurate layout before downloading a newly sent photo.
+            -      if (kind === 'image' && !/^sticker-\d+\.(?:png|webp|gif|jpe?g)$/i.test(file.name)) {
+            -        const size = await connectImageFileSize(file);
+            -        if (size && size.width < 100000 && size.height < 100000)
+            -          path += `__img_${size.width}x${size.height}`;
+            -      }
+            -      // Create a reliable first-frame preview once for each ordinary video.
+            -      // The dimensions go in its storage path so layout is stable before downloading.
+            -      let photoPreview: Blob | null = null;
+            -      if(kind==='image' && supportsPhotoPreview(path))photoPreview=await makePhotoPreview(file);
+            +      if(kind==='image'&&!/^sticker-\d+\.(?:png|webp|gif|jpe?g)$/i.test(file.name))
+            +        path=await storePhotoAttachment(supabase,path,file);
+                   let videoPoster: Blob | null = null;
+                   if (kind === 'video') {
+                     const preview = await connectVideoFilePreview(file);
+            @@ -3195,53 +3255,30 @@ const currentName = selected?.other?.display_name || 'Собеседник';
+                       videoPoster = preview.poster;
+                     }
+                   }
+            -      const {data:{session}}=await supabase.auth.getSession();
+            +      const {data:{session}}=await chatDeadline(()=>supabase.auth.getSession());
+                   if(!session) throw new Error('Сессия завершена. Войдите снова.');
+            -      if (file.size <= 6*1024*1024) {
+            -        const {error}=await supabase.storage.from('connect-attachments').upload(path,file,{contentType:file.type || 'application/octet-stream',upsert:false});
+            -        if(error) throw error;
+            -      } else {
+            -        await new Promise<void>((resolve,reject)=>{
+            -          const upload=new tus.Upload(file,{
+            -            endpoint:useSupabaseProxy ? window.location.origin + '/supabase-storage/storage/v1/upload/resumable' : `${supabaseUrl.replace('.supabase.co','.storage.supabase.co')}/storage/v1/upload/resumable`,
+            -            retryDelays:[0,3000,5000,10000,20000],
+            -            headers:{authorization:`Bearer ${session.access_token}`,'x-upsert':'false'},
+            -            uploadDataDuringCreation:true,
+            -            removeFingerprintOnSuccess:true,
+            -            metadata:{bucketName:'connect-attachments',objectName:path,contentType:file.type || 'application/octet-stream'},
+            -            chunkSize:6*1024*1024,
+            -            onError:reject,
+            -            onSuccess:()=>resolve(),
+            -            onProgress:(done,total)=>setUploadProgress(Math.round(done/total*100)),
+            -          });
+            -          upload.start();
+            -        });
+            -      }
+            -      // Preview uploads are optional and never invalidate the original.
+            -      if(photoPreview && kind==='image'){
+            -        await supabase.storage.from('connect-attachments').upload(photoPreviewPath(path),photoPreview,
+            -          {contentType:'image/webp',upsert:false}).catch(()=>{});
+            -      }
+            -      // The still image is optional: upload failures must not block video messages.
+            -      if (videoPoster && kind === 'video') {
+            -        await supabase.storage.from('connect-attachments').upload(path + '__poster.jpg', videoPoster,
+            -          {contentType:'image/jpeg',upsert:false}).catch(() => {});
+            -      }
+            -      const {data,error}=await supabase.from('messages').insert({
+            +      await uploadChatFile(supabase,path,file,session.access_token,f=>setUploadProgress(Math.round(f*100)));
+            +      // Preview resolution or a poster upload cannot hold the composer busy.
+            +      if(videoPoster)void supabase.storage.from('connect-attachments').upload(path+'__poster.jpg',videoPoster,
+            +        {contentType:'image/jpeg',upsert:false}).catch(()=>{});
+            +      const {data,error}=await chatDeadline(signal=>supabase.from('messages').insert({
+                     conversation_id:chatId,sender_id:user.id,body:'',reply_to:replyTo?.id || null,
+                     attachment_path:path,attachment_name:file.name.slice(0,240),attachment_type:file.type || 'application/octet-stream',
+                     attachment_size:file.size,attachment_kind:kind
+            -      }).select(MESSAGE_COLUMNS).single();
+            +      }).select(MESSAGE_COLUMNS).abortSignal(signal).single());
+                   if(error || !data) throw error || new Error('Сообщение не создано');
+                   const m=data as Message;
+                   setMessages(prev=>prev.some(x=>x.id===m.id)?prev:[...prev,m]);
+                   setLatest(prev=>({...prev,[chatId]:m}));
+                   setReplyTo(null);
+            -      const signed=await resolveAttachmentMedia(path,user.id);
+            -      if(signed)setAttachmentUrls(prev=>mediaCacheOwner()===user.id?{...prev,[path]:signed}:prev);
+            +      void resolveAttachmentMedia(path,user.id).then(signed=>{
+            +        if(signed)setAttachmentUrls(prev=>mediaCacheOwner()===user.id?{...prev,[path]:signed}:prev);
+            +      }).catch(()=>{});
+                   requestAnimationFrame(()=>{const el=scrollRef.current;if(el)el.scrollTop=el.scrollHeight;});
+            +      return true;
+                 } catch(e) {
+                   setNotice('Не удалось отправить вложение: '+(e instanceof Error?e.message:String(e)));
+            +      return false;
+                 } finally {setBusy(false);setUploadProgress(null);}
+               }
+               async function beginRecording() {
+            diff --git a/lib/chat-recovery.ts b/lib/chat-recovery.ts
+            new file mode 100644
+            index 0000000..77e246d
+            --- /dev/null
+            +++ b/lib/chat-recovery.ts
+            @@ -0,0 +1,24 @@
+            +/** Bound the UI wait even when a client ignores abort (e.g. waiting for an auth lock). */
+            +export function chatDeadline<T>(
+            +  start:(signal:AbortSignal)=>PromiseLike<T>, ms=15000, upstream?:AbortSignal,
+            +):Promise<T>{
+            +  return new Promise((resolve,reject)=>{
+            +    const controller=new AbortController();
+            +    const done=()=>{clearTimeout(timer);upstream?.removeEventListener('abort',cancel);};
+            +    const stop=(reason:unknown)=>{done();controller.abort(reason);reject(reason);};
+            +    const cancel=()=>stop(upstream?.reason??new DOMException('Запрос отменён','AbortError'));
+            +    const timer=setTimeout(()=>stop(new DOMException('Сервер не ответил вовремя','TimeoutError')),ms);
+            +    if(upstream?.aborted){cancel();return;}
+            +    upstream?.addEventListener('abort',cancel,{once:true});
+            +    Promise.resolve().then(()=>{if(controller.signal.aborted)throw controller.signal.reason;return start(controller.signal);})
+            +      .then(value=>{done();resolve(value);},error=>{done();reject(error);});
+            +  });
+            +}
+            +
+            +/** HTTP 400 alone is ambiguous: Storage can wrap a typed Object Not Found in it. */
+            +export function missingPhotoThumbnail(bucket:string,path:string,error:unknown):boolean{
+            +  if(bucket!=='connect-attachments'||!path.endsWith('__thumb.webp')||!error||typeof error!=='object')return false;
+            +  const {status,statusCode,code}=error as {status?:number;statusCode?:string|number;code?:string};
+            +  if(status!==400&&status!==404)return false;
+            +  return status===404||['404','NoSuchKey','ObjectNotFound','not_found'].includes(String(statusCode??code));
+            +}
+            diff --git a/lib/media-cache.ts b/lib/media-cache.ts
+            index cb7a798..c06bbc0 100644
+            --- a/lib/media-cache.ts
+            +++ b/lib/media-cache.ts
+            @@ -431,12 +431,12 @@ export async function prefetchChatAudio(url:string,user:string,declaredSize:numb
+             type IO={
+              lease:(user:string)=>number|null;
+              cached:(user:string,bucket:string,path:string)=>Promise<string|null>;
+            - sign:(user:string,bucket:string,path:string)=>Promise<string|undefined>;
+            + sign:(user:string,bucket:string,path:string)=>Promise<string|null|undefined>;
+              now?:()=>number;
+             };
+             export function createSignedMediaCache(io:IO){
+              const now=io.now||Date.now;
+            - const links=new Map<string,{url:string;expires:number;lease:number}>();
+            + const links=new Map<string,{url:string|null;expires:number;lease:number}>();
+              const pending=new Map<string,Promise<string|undefined>>();
+              async function resolve(user:string,bucket:string,path:string,force=false):Promise<string|undefined>{
+               const lease=io.lease(user);if(lease===null||!user||!path)return;
+            @@ -444,17 +444,19 @@ export function createSignedMediaCache(io:IO){
+               // Local bytes are independent of token expiry; never sign merely to read them.
+               if(!force){const local=await io.cached(user,bucket,path);if(!valid())return;if(local)return local;}
+               const key=user+':'+bucket+'/'+path;
+            -  if(force)links.delete(key);
+               const old=links.get(key);
+            -  if(!force&&old?.lease===lease&&old.expires>now()+60000)return old.url;
+            +  if(old?.lease===lease && old.url===null && old.expires>now())return;
+            +  if(!force&&old?.lease===lease&&old.expires>now()+60000)return old.url??undefined;
+            +  if(force)links.delete(key);
+               const operationKey=key+':'+lease,existing=pending.get(operationKey);if(existing)return existing;
+               const started=now();
+               const task=(async()=>{
+                const url=await io.sign(user,bucket,path);
+            -   if(!url||!valid()||started+3600000<=now()+60000)return;
+            -   links.set(key,{url,expires:started+3600000,lease});
+            +   if(url===undefined||!valid()||started+3600000<=now()+60000)return;
+            +   // null is a confirmed missing preview, never a transport or permission failure.
+            +   links.set(key,{url,expires:started+(url===null?30*60*1000:3600000),lease});
+                if(links.size>1024)links.delete(links.keys().next().value!);
+            -   return url;
+            +   return url??undefined;
+               })().finally(()=>{if(pending.get(operationKey)===task)pending.delete(operationKey);});
+               pending.set(operationKey,task);return task;
+              }
+            diff --git a/package.json b/package.json
+            index 4156eef..48e065c 100644
+            --- a/package.json
+            +++ b/package.json
+            @@ -7,7 +7,7 @@
+                 "build": "next build",
+                 "start": "next start",
+                 "typecheck": "tsc --noEmit",
+            -    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs && node --test tests/message-reactions.test.cjs"
+            +    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs && node --test tests/message-reactions.test.cjs tests/pwa-chat-recovery.test.cjs"
+               },
+               "dependencies": {
+                 "@supabase/supabase-js": "2.57.0",
+            diff --git a/tests/pwa-chat-recovery.test.cjs b/tests/pwa-chat-recovery.test.cjs
+            new file mode 100644
+            index 0000000..2f0406b
+            --- /dev/null
+            +++ b/tests/pwa-chat-recovery.test.cjs
+            @@ -0,0 +1,84 @@
+            +const {test}=require('node:test');
+            +const assert=require('node:assert/strict');
+            +const {readFileSync}=require('node:fs');
+            +const {resolve}=require('node:path');
+            +const ts=require('typescript');
+            +const read=f=>readFileSync(resolve(__dirname,'..',f),'utf8');
+            +function load(f){
+            + const out={};
+            + Function('exports',ts.transpileModule(read(f),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(out);
+            + return out;
+            +}
+            +test('a stuck message request settles, aborts, and leaves the next operation free to run',async()=>{
+            + const {chatDeadline}=load('lib/chat-recovery.ts');
+            + let signal;
+            + await assert.rejects(chatDeadline(s=>{signal=s;return new Promise(()=>{});},15),{name:'TimeoutError'});
+            + assert.equal(signal.aborted,true);
+            + assert.equal(await chatDeadline(async()=>42,100),42);
+            +});
+            +test('all views share a confirmed thumbnail miss, but retry transient failures and isolate sessions',async()=>{
+            + const {createSignedMediaCache}=load('lib/media-cache.ts');
+            + let calls=0,now=0,lease=1,result=null;
+            + const io=createSignedMediaCache({lease:()=>lease, now:()=>now,cached:async()=>null,sign:async()=>{calls++;return result;}});
+            + const sign=()=>io.resolve('owner','connect-attachments','original__thumb.webp');
+            + assert.deepEqual(await Promise.all([sign(),sign(),sign()]),[undefined,undefined,undefined]);
+            + await sign(); assert.equal(calls,1);
+            + lease=2; result=undefined; await sign(); await sign(); assert.equal(calls,3);
+            + result=null;await sign();await sign();assert.equal(calls,4);
+            + now=3600001;result='https://example.test/preview';assert.equal(await sign(),result);
+            + assert.equal(calls,5);
+            +});
+            +test('thumbnail cache distinguishes confirmed absence from generic 400 and temporary failures',()=>{
+            + const {missingPhotoThumbnail}=load('lib/chat-recovery.ts');
+            + const path='original__thumb.webp';
+            + assert.ok(missingPhotoThumbnail('connect-attachments',path,{status:400,statusCode:'404'}));
+            + assert.ok(missingPhotoThumbnail('connect-attachments',path,{status:404}));
+            + for(const err of [{status:400},{status:503},{statusCode:'403'},{name:'AbortError'}])
+            +   assert.equal(missingPhotoThumbnail('connect-attachments',path,err),false);
+            + assert.equal(missingPhotoThumbnail('connect-attachments','original',{status:404}),false);
+            +});
+            +test('single photo and album publish a preview marker only after the thumbnail upload succeeds',()=>{
+            + const s=read('app/page.tsx');
+            + assert.equal((s.match(/await storePhotoAttachment\(/g)||[]).length,2);
+            + assert.match(s,/const originalPath=.*__img_.*;/);
+            + assert.match(s,/if\(!preview\)return path/);
+            + assert.match(s,/if\(!error\)return originalPath/);
+            +});
+            +test('the chat polls immediately on network recovery and keeps deferred auth retries bounded',()=>{
+            + const s=read('app/page.tsx');
+            + assert.match(s,/addEventListener\('online',onVisible\)/);
+            + assert.match(s,/removeEventListener\('online',onVisible\)/);
+            + assert.match(s,/if\(connectionStatus!=='reconnecting'\)return;/);
+            + assert.match(s,/chatDeadline\(signal=>query\.order/);
+            +});
+            +test('a late response does not continue a timed-out operation and cancellation is forwarded',async()=>{
+            + const {chatDeadline}=load('lib/chat-recovery.ts');
+            + const upstream=new AbortController();
+            + let signal,resolveLate;
+            + const p=chatDeadline(s=>{signal=s;return new Promise(resolve=>{resolveLate=resolve;});},1000,upstream.signal);
+            + await Promise.resolve();
+            + upstream.abort();
+            + await assert.rejects(p,{name:'AbortError'});
+            + assert.equal(signal.aborted,true);
+            + resolveLate('too late');
+            + await assert.rejects(p,{name:'AbortError'});
+            +});
+            +test('photo preparation returns the original-only path for an unavailable preview',async()=>{
+            + const page=read('app/page.tsx');
+            + const code=page.slice(page.indexOf('  async function storePhotoAttachment('),page.indexOf('  async function uploadChatFile('));
+            + const js=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText;
+            + const {chatDeadline}=load('lib/chat-recovery.ts');
+            + let preview=null,error=null;
+            + const make=Function('chatDeadline','connectImageFileSize','makePhotoPreview','photoPreviewPath',js+'\nreturn storePhotoAttachment;')(
+            +  chatDeadline,async()=>({width:1024,height:768}),async()=>preview,path=>path+'__thumb.webp');
+            + const uploaded=[];
+            + const client={storage:{from:()=>({upload:async(path)=>{uploaded.push(path);return {error};}})}};
+            + assert.equal(await make(client,'photo',{}),'photo');
+            + assert.equal(uploaded.length,0);
+            + preview=new Blob(['thumbnail']);
+            + error=Error('storage unavailable');
+            + assert.equal(await make(client,'photo',{}),'photo');
+            + error=null;
+            + assert.equal(await make(client,'photo',{}),'photo__img_1024x768');
+            + assert.deepEqual(uploaded,['photo__img_1024x768__thumb.webp','photo__img_1024x768__thumb.webp']);
+            +});
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/connect-pwa-chat-recovery.patch"
+          printf '%s' "$CONNECT_PWA_PATCH" > "$patch"
+          echo "fe87cf763b0bafbb05755b90250272629b45f5275d042c7ee4b93deed3adf756  $patch" | sha256sum --check
+          if ! git apply --reverse --check "$patch"; then
+            sha256sum --check <<'EXPECTED_BASE'
+          c6e98dca0cf58809d6736565cbce14aecb71ed32121d2b354a1d45df69158fd9  app/page.tsx
+          b63ca4298861b584e0a7ba912dcf9771ae02e1361da73459eb24265478102646  lib/media-cache.ts
+          0c6421ec385c8c7e2c646f7cbb01885e27e4a5e5fe11f869436a865b51d61d6a  package.json
+          EXPECTED_BASE
+            test ! -e "lib/chat-recovery.ts"
+            test ! -e "tests/pwa-chat-recovery.test.cjs"
+            git apply --check --index "$patch"
+            git apply --index "$patch"
+          fi
+          sha256sum --check <<'EXPECTED_RESULT'
+          2ecb840699f885aaf66020f703fbbb65900adad16c3436de1a7994ae4b09719f  app/page.tsx
+          9d971dbd468dc253c3e39b1c0179710455884cccb5cc5b5d393c784a27ad4a8b  lib/chat-recovery.ts
+          e44d16640ce03728abed92019ef6672f4ce812395711b8a04ed36c773d401e2e  lib/media-cache.ts
+          7feca7b19357c7c2cf2be4b0f8fd41f73636d216a4d51e5dcfef5d95dee75cc5  package.json
+          acd7ccb4c94daa8d810c606cd5fd767c2c7ddf843bac620ded6d042421a30cb7  tests/pwa-chat-recovery.test.cjs
+          EXPECTED_RESULT
+          git diff --cached --check
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Commit only the verified PWA changes to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then exit 0; fi
+          diff <(printf '%s\n' app/page.tsx lib/chat-recovery.ts lib/media-cache.ts package.json tests/pwa-chat-recovery.test.cjs) <(git diff --cached --name-only)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix(pwa): recover stalled chat requests and missing thumbnails"
+          git push origin HEAD:refs/heads/main
