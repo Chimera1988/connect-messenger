@@ -1,0 +1,142 @@
+name: Connect PWA | Profile glass rounding
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-profile-rounding-main.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-profile-rounding-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+jobs:
+  verify-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium
+      - name: Require matching Chromium
+        run: node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath())"
+      - name: Apply exact PWA changes
+        env:
+          CONNECT_PWA_PATCH: |2
+            diff --git a/app/liquid-glass.css b/app/liquid-glass.css
+            index 36fc763..d9b510c 100644
+            --- a/app/liquid-glass.css
+            +++ b/app/liquid-glass.css
+            @@ -2623,6 +2623,21 @@
+               --connect-pwa-frame-radius:32px;
+               --connect-pwa-pill-radius:999px;
+             }
+            +
+            +/* Match the PWA dock without changing native profile or chat geometry. */
+            +.connect-app[data-connect-pwa-list-parity="true"] :is(.chat-header, .profile-view .profile-top, .profile-content .connect-profile-library-link) {
+            +  border-radius:var(--connect-pwa-pill-radius);
+            +}
+            +.connect-app[data-connect-pwa-list-parity="true"] .profile-view .profile-top {
+            +  align-self:center;
+            +  flex:0 0 auto;
+            +  width:calc(100% - 16px);
+            +  margin:5px 8px 0;
+            +  border:1px solid var(--v4-border);
+            +}
+            +.connect-app[data-connect-pwa-list-parity="true"] .profile-content :is(.profile-hero, .profile-about, .connect-profile-edit-section) {
+            +  border-radius:var(--connect-pwa-frame-radius);
+            +}
+             .connect-app[data-connect-pwa-list-parity="true"] .main-view > .search-field,
+             .connect-app[data-connect-pwa-list-parity="true"] .settings-content > .settings-profile {
+               border-radius:999px;
+            diff --git a/tests/pwa-tab-frames.test.cjs b/tests/pwa-tab-frames.test.cjs
+            index b7fb0b0..c806071 100644
+            --- a/tests/pwa-tab-frames.test.cjs
+            +++ b/tests/pwa-tab-frames.test.cjs
+            @@ -52,3 +52,43 @@ test('PWA tab cards share soft endcaps while lists retain square interior edges'
+                 }
+               } finally {await browser.close();}
+             });
+            +
+            +test('PWA chat and profile bars use the dock pill; profile cards share its softer frame', async () => {
+            +  const css = [...read('app/layout.tsx').matchAll(/import '\.\/(.+\.css)';/g)]
+            +    .map(([,name])=>read('app/'+name)).join('\n');
+            +  const browser = await chromium.launch({executablePath:process.env.CONNECT_CHROMIUM_PATH||undefined,args:['--no-sandbox']});
+            +  try {
+            +    for(const [width,theme] of [[320,'dark'],[390,'light']]) {
+            +      const page = await browser.newPage({viewport:{width,height:820},hasTouch:true,isMobile:true});
+            +      await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style>
+            +        <main class="connect-app ${theme}" data-connect-pwa-list-parity="true">
+            +          <div class="chat-view"><header class="chat-header"><button class="back-btn">Назад</button></header></div>
+            +          <div class="profile-view"><header class="profile-top"><button class="icon-btn">Назад</button><strong>Профиль</strong></header>
+            +            <div class="profile-content"><section class="profile-hero"><span class="person-avatar avatar-lg"></span></section>
+            +              <nav class="connect-profile-library-links"><button class="connect-profile-library-link">Фото</button><button class="connect-profile-library-link">Видео</button><button class="connect-profile-library-link">Музыка</button></nav>
+            +              <section class="profile-about">О себе</section>
+            +              <form class="profile-edit connect-profile-edit-inline"><section class="connect-profile-edit-section">Имя</section></form>
+            +            </div>
+            +          </div>
+            +          <nav class="bottom-nav"></nav>
+            +        </main>`);
+            +      const radius = selector=>page.locator(selector).evaluateAll(els=>els.map(el=>parseFloat(getComputedStyle(el).borderTopLeftRadius)));
+            +      for(const selector of ['.chat-header','.profile-top','.bottom-nav'])
+            +        assert.deepEqual(await radius(selector),[999],selector);
+            +      for(const selector of ['.profile-hero','.profile-about','.connect-profile-edit-section'])
+            +        assert.deepEqual(await radius(selector),[32],selector);
+            +      assert.deepEqual(await radius('.connect-profile-library-link'),[999,999,999]);
+            +      assert.equal(await page.locator('.profile-top').evaluate(el=>getComputedStyle(el).borderTopWidth),'1px');
+            +      for(const header of ['.chat-header','.profile-top']){
+            +        const box=await page.locator(header).boundingBox();
+            +        assert.ok(box.x>0&&width-(box.x+box.width)>0,header+' is inset on both sides');
+            +      }
+            +      await page.locator('.connect-app').evaluate(el=>el.removeAttribute('data-connect-pwa-list-parity'));
+            +      assert.deepEqual(await radius('.profile-top'),[0]);
+            +      assert.deepEqual(await radius('.chat-header'),[19]);
+            +      assert.deepEqual(await radius('.profile-hero'),[24]);
+            +      assert.deepEqual(await radius('.connect-profile-library-link'),[20,20,20]);
+            +      await page.close();
+            +    }
+            +  } finally {await browser.close();}
+            +});
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/connect-pwa-profile-rounding.patch"
+          printf '%s' "$CONNECT_PWA_PATCH" > "$patch"
+          echo "93c8b152c49288840445061d68be43e5df9a268e503231d3b606fd5404cb361b  $patch" | sha256sum --check
+          if ! git apply --reverse --check "$patch"; then
+            sha256sum --check <<'EXPECTED_BASE'
+          4e6a0e6f0f49a2181070d347e8580c5b27b08e72d367cb97aa79a95979399696  app/liquid-glass.css
+          4c4eea582e820f211baa0a2314c32748528a5ff8b27108976ee8a6d5aaee2e5f  tests/pwa-tab-frames.test.cjs
+          EXPECTED_BASE
+            git apply --check --index "$patch"
+            git apply --index "$patch"
+          fi
+          sha256sum --check <<'EXPECTED_RESULT'
+          f44494ffecea939f2a418aa215a516d4d719d4dac8f6066bcf0a4a175ba2ec92  app/liquid-glass.css
+          4626106613ab183857970ba19f663f93b6acde49b1f20140b816b0df061b5819  tests/pwa-tab-frames.test.cjs
+          EXPECTED_RESULT
+          git diff --cached --check
+      - run: node --test tests/pwa-tab-frames.test.cjs tests/pwa-settings-frames.test.cjs
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Commit only the verified PWA changes to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then exit 0; fi
+          diff <(printf '%s\n' app/liquid-glass.css tests/pwa-tab-frames.test.cjs) <(git diff --cached --name-only)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "feat(pwa): round chat and profile glass"
+          git push origin HEAD:refs/heads/main
