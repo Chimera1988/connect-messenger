@@ -1,0 +1,24 @@
+.connect-alina-entry{min-height:60px;width:100%;margin:1px 0 8px;display:grid;grid-template-columns:42px minmax(0,1fr) 16px;align-items:center;gap:12px;padding:8px 12px;border:1px solid var(--border);border-radius:16px;background:var(--panel);color:var(--text);text-align:left}
+.connect-alina-entry-mark{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:white;font-weight:720;font-size:19px}
+.connect-alina-entry strong,.connect-alina-entry small{display:block}
+.connect-alina-entry small,.connect-alina-dialog small,.connect-alina-hint{font-size:12px;color:var(--muted)}
+.connect-alina-entry small{margin-top:4px}
+.connect-alina-dialog{box-sizing:border-box;width:min(560px,calc(100% - 24px));height:min(660px,calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));max-width:none;max-height:none;margin:auto;padding:0;border:1px solid var(--border);border-radius:22px;overflow:hidden;background:var(--bg);color:var(--text)}
+.connect-alina-dialog::backdrop{background:#0008}
+.connect-alina-panel{display:flex;flex-direction:column;height:100%;min-height:0}
+.connect-alina-panel header{display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--border);background:var(--panel)}
+.connect-alina-panel h2{margin:0;font-size:20px}
+.connect-alina-panel button{min-height:42px;padding:0 12px;border:1px solid var(--border);border-radius:12px;background:var(--panel2);color:var(--text);font:inherit}
+.connect-alina-panel button:disabled{opacity:.55}
+.connect-alina-panel header button:first-child{font-size:24px;padding:0}
+.connect-alina-history{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px}
+.connect-alina-turn{display:flex;flex-direction:column;gap:7px;margin-bottom:12px}
+.connect-alina-bubble{align-self:flex-start;max-width:90%;padding:8px 11px;border:1px solid var(--border);border-radius:15px;background:var(--panel2)}
+.connect-alina-bubble.connect-alina-mine{align-self:flex-end;background:var(--panel)}
+.connect-alina-bubble p{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.35}
+.connect-alina-reply-pending{align-self:flex-end}
+.connect-alina-hint{margin:5px 12px;line-height:1.4}
+.connect-alina-panel form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px;padding:9px 12px;border-top:1px solid var(--border);background:var(--panel)}
+.connect-alina-panel textarea{min-width:0;resize:vertical;max-height:24dvh;padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:var(--panel2);color:var(--text);font:inherit;font-size:16px}
+.connect-alina-panel form button{background:var(--accent);color:white;border-color:transparent}
+.connect-alina-entry:focus-visible,.connect-alina-panel :is(button,textarea):focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
