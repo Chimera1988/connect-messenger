@@ -1,18 +1,17 @@
-name: Connect PWA | Roll back private Alina pilot
+name: Connect PWA | Remove retired repository files
 on:
   push:
     branches: [main]
     paths: [.github/workflows/connect-pwa-alina-pilot-main.yml]
-  workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: connect-pwa-alina-pilot-main
+  group: connect-cleanup-main
   cancel-in-progress: false
 env:
   NEXT_TELEMETRY_DISABLED: '1'
 jobs:
-  verify-and-revert:
+  verify-and-clean:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -21,36 +20,81 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-      - name: Revert only the pilot
+      - name: Stage only audited paths
         shell: bash
         run: |
           set -euo pipefail
-          pilot=35cd25ffa660f5f910e72f822ea08fc5f2a46b9d
-          if test ! -f components/ConnectAlinaPilot.tsx; then
-            if git grep -n -E 'ConnectAlinaPilot|connect_alina_pilot' -- app components lib; then exit 1; fi
-            exit 0
-          fi
-          git merge-base --is-ancestor "$pilot" HEAD
-          git revert --no-commit "$pilot"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "a8f38a5cf8a2eea85c856a614656a53ddae05b55"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/connect-pwa-alina-pilot-main.yml"
+          cat >"$RUNNER_TEMP/connect-cleanup-files" <<'REMOVE'
+          .github/workflows/connect-pwa-alina-pilot-main.yml
+          .github/workflows/connect-pwa-call-card-rounding-main.yml
+          .github/workflows/connect-pwa-chat-call-controls-main.yml
+          .github/workflows/connect-pwa-chat-recovery-main.yml
+          .github/workflows/connect-pwa-chat-status-stickers-main.yml
+          .github/workflows/connect-pwa-client-info-main.yml
+          .github/workflows/connect-pwa-diagnostics-main.yml
+          .github/workflows/connect-pwa-dock-drag-main.yml
+          .github/workflows/connect-pwa-dock-glass-main.yml
+          .github/workflows/connect-pwa-dock-rounded-main.yml
+          .github/workflows/connect-pwa-dock-single-lens-main.yml
+          .github/workflows/connect-pwa-inbox-pagination-main.yml
+          .github/workflows/connect-pwa-interface-icons-main.yml
+          .github/workflows/connect-pwa-io-main.yml
+          .github/workflows/connect-pwa-media-egress.yml
+          .github/workflows/connect-pwa-message-reactions-main.yml
+          .github/workflows/connect-pwa-profile-rounding-main.yml
+          .github/workflows/connect-pwa-seamless-session-FIX2-20261118.yml
+          .github/workflows/connect-pwa-seamless-session-FIX3-20261118.yml
+          .github/workflows/connect-pwa-seamless-session-fix-20261118.yml
+          .github/workflows/connect-pwa-selection-main.yml
+          .github/workflows/connect-pwa-settings-frames-main.yml
+          .github/workflows/connect-pwa-settings-icons-main.yml
+          .github/workflows/connect-pwa-settings-menu-main.yml
+          .github/workflows/connect-pwa-settings-shadow-main.yml
+          .github/workflows/connect-pwa-tab-frames-main.yml
+          .github/workflows/connect-pwa-tetris-main.yml
+          .github/workflows/connect-pwa-thumbnail-format-main.yml
+          .github/workflows/connect-pwa-voice-autoplay-main.yml
+          .github/workflows/connect-runner-arms-main.yml
+          .github/workflows/connect-runner-art-main.yml
+          .github/workflows/connect-runner-day-night-main.yml
+          .github/workflows/connect-runner-first-visuals-main.yml
+          .github/workflows/connect-runner-heroes-main.yml
+          .github/workflows/connect-runner-motion-main.yml
+          .github/workflows/connect-runner-pixel-main.yml
+          .github/workflows/connect-runner-restore-main.yml
+          .github/workflows/connect-runner-sheet-main.yml
+          components/InviteShareButton.tsx
+          public/connect-ambient-waves.svg
+          public/connect-splash-bubbles-silver-v1.png
+          public/connect-splash-original-no-text.png
+          REMOVE
+          while IFS= read -r path; do
+            git rm -- "$path"
+          done <"$RUNNER_TEMP/connect-cleanup-files"
+          diff -u "$RUNNER_TEMP/connect-cleanup-files" <(git diff --cached --name-only)
           git diff --cached --check
-          diff <(printf '%s\n' app/connect-alina-pilot.css app/layout.tsx app/page.tsx components/ConnectAlinaPilot.tsx lib/alina-pilot-ui.ts package.json sql/connect_alina_pilot.sql tests/connect-alina-pilot.test.cjs tests/pwa-alina-pilot.test.cjs) <(git diff --cached --name-only)
-          if git grep -n -E 'ConnectAlinaPilot|connect_alina_pilot' -- app components lib; then exit 1; fi
+      - run: test -s package-lock.json
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npx playwright-core install --with-deps chromium
+      - run: node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath())"
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: Publish verified rollback to main
+      - name: Commit only the verified deletions
         shell: bash
         run: |
           set -euo pipefail
-          if git diff --cached --quiet; then exit 0; fi
+          diff -u "$RUNNER_TEMP/connect-cleanup-files" <(git diff --cached --name-only)
+          test "$(git diff --cached --diff-filter=ACMRTUXB --name-only)" = ""
           git diff --cached --check
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "revert(pwa): remove private Alina pilot"
+          git commit -m "chore: remove retired Connect PWA files"
           git push origin HEAD:refs/heads/main
