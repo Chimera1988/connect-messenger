@@ -16,7 +16,7 @@ import { prefetchCachedMedia, prefetchChatAudio, prefetchStickerWebp } from '../
 import { readChatHistory, prewarmChatHistory, readOlderChatHistory, readNewerChatHistory, writeChatHistory, wipeChatHistory, dropCachedMessage, dropCachedMessageById, wipeUserHistory } from '../lib/chat-history-cache';
 import {compareChatMessages,chatTimeKey} from '../lib/chat-order';
 import { makePhotoPreview, photoPreviewPath, supportsPhotoPreview } from '../lib/chat-thumbnails';
-import { chatDeadline, missingPhotoThumbnail } from '../lib/chat-recovery';
+import { chatDeadline, missingPhotoThumbnail, takeUnknownChatStickers } from '../lib/chat-recovery';
 import { connectOptimizeMedia } from '../lib/connect-media-optimizer'; // CONNECT_PWA_SAFE_MEDIA_OPTIMIZATION_V1_20261115
 import { prepareStickerFile } from '../lib/sticker-webp'; // CONNECT_PWA_STICKER_WEBP_EDITOR_20261115
 import { convertStickerWebpOnServer } from '../lib/sticker-webp-transport'; // CONNECT_PWA_STICKER_BINARY_TRANSPORT_FIX4_20261115
@@ -1670,6 +1670,14 @@ export default function Home() {
   const stickerCatalogEpoch=useRef(0);
   const stickerPriority=useRef<Set<string>>(new Set());
   const [stickerCatalogReady,setStickerCatalogReady]=useState(false);
+  const checkedChatStickers=useRef(new Map<string,number>());
+  const [stickerCatalogRefreshing,setStickerCatalogRefreshing]=useState(false);
+  const customStickerOwner=useRef(user?.id);
+  customStickerOwner.current=user?.id;
+  useEffect(()=>{
+    checkedChatStickers.current.clear();
+    setStickerCatalogRefreshing(false);
+  },[user?.id]);
   useEffect(()=>{
     const ids=new Set<string>();
     for(const m of messages){
@@ -1683,13 +1691,13 @@ export default function Home() {
     if(!supabase||!user)return;
     const epoch=++stickerCatalogEpoch.current;
     const viewer=user.id;
-    const packs=await supabase.from('connect_sticker_packs').select('id,name,emoji,owner_id,is_public,created_at').order('created_at',{ascending:false});
-    if(epoch!==stickerCatalogEpoch.current||packs.error)return;
+    const packs=await chatDeadline(signal=>supabase.from('connect_sticker_packs').select('id,name,emoji,owner_id,is_public,created_at').order('created_at',{ascending:false}).abortSignal(signal)).catch(()=>null);
+    if(epoch!==stickerCatalogEpoch.current||!packs||packs.error)return;
     const list=(packs.data||[]) as CustomPack[];
     setCustomPacks(list);
     if(!list.length){setCustomStickers([]);setCustomStickerUrls({});setStickerCatalogReady(true);return;}
-    const stickers=await supabase.from('connect_stickers').select('id,pack_id,name,storage_path,position').in('pack_id',list.map(p=>p.id)).order('position');
-    if(epoch!==stickerCatalogEpoch.current||stickers.error)return;
+    const stickers=await chatDeadline(signal=>supabase.from('connect_stickers').select('id,pack_id,name,storage_path,position').in('pack_id',list.map(p=>p.id)).order('position').abortSignal(signal)).catch(()=>null);
+    if(epoch!==stickerCatalogEpoch.current||!stickers||stickers.error)return;
     const items=(stickers.data||[]) as CustomSticker[];
     setCustomStickers(items);
     setStickerCatalogReady(true);
@@ -1700,27 +1708,31 @@ export default function Home() {
     const worker=async()=>{
       while(epoch===stickerCatalogEpoch.current&&cursor<queue.length){
         const st=queue[cursor++];
-        const identity='/storage/v1/object/sign/connect-stickers/'+st.storage_path;
         try {
-          const local=await resolveCachedMedia(identity,viewer);
+          const link=await chatDeadline(()=>signedMediaLinks.resolve(viewer,'connect-stickers',st.storage_path),12000);
           if(epoch!==stickerCatalogEpoch.current)return;
-          if(isCachedMediaUrl(local)){
-            setCustomStickerUrls(prev=>prev[st.id]===local?prev:{...prev,[st.id]:local});
-            continue;
-          }
-          const {data}=await supabase!.storage.from('connect-stickers').createSignedUrl(st.storage_path,3600);
-          if(epoch!==stickerCatalogEpoch.current)return;
-          if(!data?.signedUrl)continue;
-          const signed=mediaUrl(data.signedUrl);
-          setCustomStickerUrls(prev=>prev[st.id]===signed?prev:{...prev,[st.id]:signed});
-          // Queue a small, account-scoped cache write. Never block the UI on it.
-          void prefetchStickerWebp(signed,viewer).catch(()=>{});
+          if(!link)continue;
+          setCustomStickerUrls(prev=>prev[st.id]===link?prev:{...prev,[st.id]:link});
+          if(!isCachedMediaUrl(link))void prefetchStickerWebp(link,viewer).catch(()=>{});
         }catch{/* Retry on next login/visibility refresh; never expose private packs. */}
       }
     };
     await Promise.all(Array.from({length:Math.min(4,queue.length)},()=>worker()));
   },[user?.id]);
   useEffect(()=>{void loadCustomStickers()},[loadCustomStickers]);
+  useEffect(()=>{
+    if(!user?.id||!activeChat||!stickerCatalogReady||stickerCatalogRefreshing||navigator.onLine===false)return;
+    const known=new Set(customStickers.map(sticker=>sticker.id));
+    const bodies=messages.filter(m=>m.conversation_id===activeChat&&!m.deleted_at)
+      .slice(-30).map(m=>forwardedMessage(m.body).text);
+    if(!takeUnknownChatStickers(bodies,known,checkedChatStickers.current).length)return;
+    const owner=user.id;
+    setStickerCatalogRefreshing(true);
+    // Refresh through the regular account-scoped catalog and existing access rules.
+    void chatDeadline(()=>loadCustomStickers(),20000).catch(()=>{}).finally(()=>{
+      if(customStickerOwner.current===owner)setStickerCatalogRefreshing(false);
+    });
+  },[activeChat,user?.id,stickerCatalogReady,stickerCatalogRefreshing,messages,customStickers,loadCustomStickers]);
   useEffect(()=>{if(user)void authenticatedRequest('/api/admin/invite').then(r=>setAdmin(Boolean(r.admin))).catch(()=>setAdmin(false));else setAdmin(false)},[user?.id]);
   async function createCustomPack(){
     if(!supabase||!user||!packName.trim()||busy)return;
@@ -3569,7 +3581,7 @@ const currentName = selected?.other?.display_name || 'Собеседник';
   const screenStyle: CSSProperties | undefined = frame ? { height: `${frame.height}px`, top: `${frame.top}px`, paddingBottom: keyboardOpen ? '0px' : undefined } : undefined;
   return <div className={'connect-app ' + theme + (keyboardOpen ? ' keyboard-open' : '')} data-visual-scene={visualScene} ref={shellRef} style={{...screenStyle, '--accent':accent,'--accent2':accent} as CSSProperties}>
     {splashVisible && <ConnectSplashScreen ready={!loading && (!user || directoryReady)} onComplete={finishSplash}/>}
-    {user && authGate==='verified' && connectionStatus!=='online' && <div role="status" aria-live="polite"
+    {user && authGate==='verified' && connectionStatus!=='online' && !notice && <div role="status" aria-live="polite"
       style={{position:'fixed',zIndex:1500,top:'calc(env(safe-area-inset-top, 0px) + 10px)',left:'50%',transform:'translateX(-50%)',
         background:'rgba(22,27,34,.9)',color:'#fff',border:'1px solid rgba(255,255,255,.16)',borderRadius:20,
         padding:'5px 12px',fontSize:12,lineHeight:1.4,whiteSpace:'nowrap',pointerEvents:'none',boxShadow:'0 3px 14px rgba(0,0,0,.17)'}}>
@@ -3673,7 +3685,7 @@ const currentName = selected?.other?.display_name || 'Собеседник';
                             : isPlayableAudioFile(m) ? <VoicePlayer src={attachmentUrls[m.attachment_path]} path={m.attachment_path} byteSize={m.attachment_size||0} sentAt={m.created_at} mine={mine} fileName={m.attachment_name||'Аудиофайл'} onSave={()=>void saveAttachment(m.attachment_path!,m.attachment_name||'Аудиофайл')} delivered={Boolean(currentPeerState?.delivered&&currentPeerState.delivered>=m.created_at||currentPeerState?.read&&currentPeerState.read>=m.created_at)} read={Boolean(currentPeerState?.read&&currentPeerState.read>=m.created_at)}/>
                             : <button type="button" className="attachment-file" onClick={e=>{e.stopPropagation();void saveAttachment(m.attachment_path!,m.attachment_name || 'Файл')}}><Icon name="file" size={23}/><span>{m.attachment_name || 'Файл'}<small>{m.attachment_size ? (m.attachment_size/1048576).toFixed(1)+' МБ' : ''} · Скачать</small></span></button>}
                         </div>}
-                        {/^\[\[connect-custom-sticker:([0-9a-f-]{36})\]\]$/.test(forwardedMessage(m.body).text) ? (()=>{const id=forwardedMessage(m.body).text.match(/^\[\[connect-custom-sticker:([0-9a-f-]{36})\]\]$/)?.[1];const st=customStickers.find(x=>x.id===id);const link=st?customStickerUrl(st):'';return link?<img className="sent-sticker" src={link} alt="Стикер" loading="lazy"/>:(!st&&stickerCatalogReady?<span>Стикер недоступен</span>:<span className="connect-sticker-loading" role="status" aria-label="Загрузка стикера"><i/></span>)})() : stickerFromBody(forwardedMessage(m.body).text) ? <img className="sent-sticker" src={stickerUrl(stickerFromBody(forwardedMessage(m.body).text)!)} alt="Стикер" loading="lazy"/> : (parseAlbum(m.body).length ? null : forwardedMessage(m.body).text ? highlightMessage(forwardedMessage(m.body).text) : null)}
+                        {/^\[\[connect-custom-sticker:([0-9a-f-]{36})\]\]$/.test(forwardedMessage(m.body).text) ? (()=>{const id=forwardedMessage(m.body).text.match(/^\[\[connect-custom-sticker:([0-9a-f-]{36})\]\]$/)?.[1];const st=customStickers.find(x=>x.id===id);const link=st?customStickerUrl(st):'';return link?<img className="sent-sticker" src={link} alt="Стикер" loading="lazy"/>:(!st&&stickerCatalogReady&&!stickerCatalogRefreshing?<span>Стикер недоступен</span>:<span className="connect-sticker-loading" role="status" aria-label="Загрузка стикера"><i/></span>)})() : stickerFromBody(forwardedMessage(m.body).text) ? <img className="sent-sticker" src={stickerUrl(stickerFromBody(forwardedMessage(m.body).text)!)} alt="Стикер" loading="lazy"/> : (parseAlbum(m.body).length ? null : forwardedMessage(m.body).text ? highlightMessage(forwardedMessage(m.body).text) : null)}
                       </></div>
                       {m.attachment_kind!=='audio' && !isPlayableAudioFile(m) && !isVideoNote(m) && <div className="bubble-meta">{!m.deleted_at && isPlayableAudioFile(m) && <button type="button" className="connect-inline-audio-save" onClick={e=>{e.stopPropagation();void saveAttachment(m.attachment_path!,m.attachment_name || 'Аудиофайл')}}>Сохранить</button>}{m.edited_at && !m.deleted_at && <span>изменено · </span>}{timeLabel(m.created_at)}{mine && <MessageChecks delivered={Boolean(currentPeerState?.delivered && currentPeerState.delivered>=m.created_at || currentPeerState?.read && currentPeerState.read>=m.created_at)} read={Boolean(currentPeerState?.read && currentPeerState.read>=m.created_at)}/>}</div>}
                     </div>

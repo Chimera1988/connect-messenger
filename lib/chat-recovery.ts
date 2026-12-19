@@ -22,3 +22,18 @@ export function missingPhotoThumbnail(bucket:string,path:string,error:unknown):b
   if(status!==400&&status!==404)return false;
   return status===404||['404','NoSuchKey','ObjectNotFound','not_found'].includes(String(statusCode??code));
 }
+
+/** One catalog refresh for a burst of new message references; never poll a removed sticker. */
+export function takeUnknownChatStickers(
+  bodies:Iterable<string>, known:ReadonlySet<string>, checked:Map<string,number>, now=Date.now(),
+):string[]{
+  for(const [id,until] of checked)if(until<=now)checked.delete(id);
+  const missing:string[]=[];
+  for(const body of bodies){
+    const id=/^\[\[connect-custom-sticker:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\]\]$/.exec(body)?.[1];
+    if(!id||known.has(id)||checked.has(id)||checked.size>=512)continue;
+    checked.set(id,now+60000);
+    missing.push(id);
+  }
+  return missing;
+}

@@ -82,3 +82,18 @@ test('photo preparation returns the original-only path for an unavailable previe
  assert.equal(await make(client,'photo',{}),'photo__img_1024x768');
  assert.deepEqual(uploaded,['photo__img_1024x768__thumb.webp','photo__img_1024x768__thumb.webp']);
 });
+test('a newly received sticker absent from the cached catalog asks for one refresh per window',()=>{
+ const {takeUnknownChatStickers}=load('lib/chat-recovery.ts');
+ const a='11111111-1111-4111-8111-111111111111',b='22222222-2222-4222-8222-222222222222';
+ const seen=new Map();
+ const text=(id)=>'[[connect-custom-sticker:'+id+']]';
+ assert.deepEqual(takeUnknownChatStickers([text(a),text(b),text(b),'plain text'],new Set([a]),seen,0),[b]);
+ assert.deepEqual(takeUnknownChatStickers([text(b)],new Set(),seen,1000),[]);
+ assert.deepEqual(takeUnknownChatStickers([text(b)],new Set(),seen,60001),[b]);
+ assert.deepEqual(takeUnknownChatStickers([text(b)],new Set([b]),seen,120002),[]);
+});
+test('reconnect status is never painted over an actionable send notice',()=>{
+ const s=read('app/page.tsx');
+ assert.ok(s.includes("connectionStatus!=='online' && !notice &&"));
+ assert.ok(s.includes('onClick={() => setNotice(\'\')}'));
+});
