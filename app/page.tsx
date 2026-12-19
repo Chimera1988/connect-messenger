@@ -1227,6 +1227,7 @@ export default function Home() {
   const [latest, setLatest] = useState<Record<string, Message>>({});
   const [unread, setUnread] = useState<Record<string, number>>({});
   const recentMessagesRef=useRef<Message[]>([]);
+  const pwaInboxSummary=useRef<{owner:string;lastIncoming:Record<string,string>}|null>(null);
   const historyWarmStamps=useRef<Record<string,string>>({});
   const avatarCacheEpoch=useRef(0);
   const inboxMediaWarm=useRef<Map<string,number>>(new Map());
@@ -2002,8 +2003,11 @@ export default function Home() {
     iso=readSyncPending.current[id];delete readSyncPending.current[id];
     if (readCache.current[id] && readCache.current[id] >= iso) continue;
     readCache.current[id] = iso;
-    const remaining=recentMessagesRef.current.filter(m=>m.conversation_id===id && m.sender_id!==user.id && m.created_at>iso).length;
-    setUnread(prev => prev[id]!==remaining ? { ...prev, [id]:remaining } : prev);
+    const inbox=pwaInboxSummary.current;
+    const remaining=inbox?.owner===user.id
+      ? (inbox.lastIncoming[id] && chatTimeKey(inbox.lastIncoming[id])<=chatTimeKey(iso)?0:null)
+      : recentMessagesRef.current.filter(m=>m.conversation_id===id && m.sender_id!==user.id && m.created_at>iso).length;
+    if(remaining!==null)setUnread(prev => prev[id]!==remaining ? { ...prev, [id]:remaining } : prev);
     const { error } = await supabase.from('conversation_user_state').upsert(
       { conversation_id: id, user_id: user.id, last_read_at: iso },
       { onConflict: 'conversation_id,user_id' },
@@ -2072,19 +2076,35 @@ export default function Home() {
   // Realtime has a 3s polling fallback for mobile Safari when WebSockets are suspended.
   useEffect(() => {
     if (!supabase || !user) return;
-    let alive = true, refreshing=false;
+    let alive = true, refreshing=false, retrySummaryAt=0;
+    type SummaryRow={chat_id:string;preview:Message|null;unread_count:number;last_incoming_at:string|null;read_at:string|null};
+    const validTimes=(times:Record<string,string>)=>Object.fromEntries(Object.entries(times).filter(([,at])=>Number.isFinite(Date.parse(at))));
     const refresh = async () => {
       if (!alive || refreshing || document.visibilityState === 'hidden') return;
       refreshing=true;
       try {
-      const [msgResult, statesResult] = await Promise.all([
-        supabase.from('messages').select(MESSAGE_COLUMNS).is('deleted_at',null).order('created_at', { ascending: false }).limit(1000),
-        supabase.from('conversation_user_state').select('*'),
-      ]);
+      const legacy=()=>supabase.from('messages').select(MESSAGE_COLUMNS).is('deleted_at',null).order('created_at', { ascending:false }).limit(1000);
+      const loadInbox=async()=>{
+        if(!isNativeMediaRuntime()&&Date.now()>=retrySummaryAt){
+          const {hiddenMessages,clearedChats}=visibilityFilter.current;
+          const client=supabase;
+          const summary=await traceDiagnostic('sync',()=>chatDeadline(signal=>client.rpc('connect_pwa_inbox_summary',{
+            p_cleared:validTimes(clearedChats),p_read:validTimes(readCache.current),
+            p_hidden:hiddenMessages.filter(id=>/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)),
+          }).abortSignal(signal)));
+          if(!summary.error)return {summary:(summary.data||[]) as SummaryRow[],rows:null,error:null};
+          // Allow a safe rollout while the optional endpoint is absent, not on general errors.
+          if(summary.error.code!=='PGRST202'&&summary.error.code!=='42883')return {summary:null,rows:null,error:summary.error};
+          retrySummaryAt=Date.now()+60000;
+        }
+        const {data,error}=await legacy();
+        return {summary:null,rows:(data||[]) as Message[],error};
+      };
+      const [inboxResult, statesResult] = await Promise.all([loadInbox(),supabase.from('conversation_user_state').select('*')]);
       if (!alive) return;
-      if (msgResult.error || statesResult.error) { setNotice(msgResult.error?.message || statesResult.error?.message || 'Ошибка обновления'); return; }
+      if (inboxResult.error || statesResult.error) { setNotice(inboxResult.error?.message || statesResult.error?.message || 'Ошибка обновления'); return; }
       const {hiddenMessages:hidden,clearedChats:cleared}=visibilityFilter.current;
-      const recent = ((msgResult.data || []) as Message[]).filter(m=>!m.deleted_at && !hidden.includes(m.id) && (!cleared[m.conversation_id] || m.created_at>cleared[m.conversation_id]));
+      const recent=(inboxResult.summary?.flatMap(row=>row.preview?[row.preview]:[])??inboxResult.rows??[]).filter(m=>!m.deleted_at && !hidden.includes(m.id) && (!cleared[m.conversation_id] || m.created_at>cleared[m.conversation_id]));
       recentMessagesRef.current=recent;
       const states = statesResult.data || [];
       setPeerStates(Object.fromEntries(states.filter(st=>st.user_id!==user.id).map(st=>[st.conversation_id,{delivered:st.last_delivered_at,read:st.last_read_at}])));
@@ -2096,8 +2116,14 @@ export default function Home() {
       for (const [id, at] of Object.entries(serverRead)) if (!readCache.current[id] || readCache.current[id] < at) readCache.current[id] = at;
       // Clear notifications for chats read on another device, on the next visible sync.
       const newestIncoming: Record<string, string> = {};
-      for (const m of recent) if (m.sender_id !== user.id && !newestIncoming[m.conversation_id])
-        newestIncoming[m.conversation_id] = m.created_at;
+      if(inboxResult.summary){
+        for(const row of inboxResult.summary)if(row.last_incoming_at)newestIncoming[row.chat_id]=row.last_incoming_at;
+        pwaInboxSummary.current={owner:user.id,lastIncoming:newestIncoming};
+      }else{
+        pwaInboxSummary.current=null;
+        for (const m of recent) if (m.sender_id !== user.id && !newestIncoming[m.conversation_id])
+          newestIncoming[m.conversation_id] = m.created_at;
+      }
       for (const [id, at] of Object.entries(serverRead))
         if (at && newestIncoming[id] && newestIncoming[id] <= at)
           window.ConnectAndroid?.dismissConversationNotifications(id,at);
@@ -2108,12 +2134,22 @@ export default function Home() {
       setPeerRecording(Boolean(current && states.some(st => st.conversation_id === current && st.user_id !== user.id && st.recording_until && new Date(st.recording_until).getTime() > Date.now())));
       for (const m of recent) {
         if (!newest[m.conversation_id]) newest[m.conversation_id] = m;
-        if (m.sender_id !== user.id && m.created_at > (readCache.current[m.conversation_id] || '')) counts[m.conversation_id] = (counts[m.conversation_id] || 0) + 1;
+        if (!inboxResult.summary && m.sender_id !== user.id && m.created_at > (readCache.current[m.conversation_id] || '')) counts[m.conversation_id] = (counts[m.conversation_id] || 0) + 1;
       }
-      setLatest(newest); setUnread(counts);
-      const deliveredByChat:Record<string,string>={};
-      for(const m of recent)if(m.sender_id!==user.id && (!deliveredByChat[m.conversation_id] || deliveredByChat[m.conversation_id]<m.created_at))deliveredByChat[m.conversation_id]=m.created_at;
-      for(const [id,iso] of Object.entries(deliveredByChat))void markDelivered(id,iso);
+      setLatest(newest);
+      const summary=inboxResult.summary;
+      if(summary)setUnread(previous=>{
+        const current:Record<string,number>={};
+        for(const row of summary){
+          const local=readCache.current[row.chat_id]||'';
+          const changed=local&&(!row.read_at||chatTimeKey(local)>chatTimeKey(row.read_at));
+          current[row.chat_id]=changed
+            ? (!row.last_incoming_at||chatTimeKey(row.last_incoming_at)<=chatTimeKey(local)?0:(previous[row.chat_id]||0))
+            : row.unread_count;
+        }
+        return current;
+      });else setUnread(counts);
+      for(const [id,iso] of Object.entries(newestIncoming))void markDelivered(id,iso);
       } catch(error) { if(alive)setNotice(error instanceof Error?error.message:'Ошибка обновления'); }
       finally {refreshing=false;}
     };
@@ -2137,7 +2173,7 @@ export default function Home() {
           const visible=rows.filter(m=>m.conversation_id===chat.id&&!m.deleted_at&&!serverDeleted.current.has(m.id)).sort(compareChatMessages).slice(-90);
           const signature=visible.map(m=>m.id+':'+(m.edited_at||'')).join('|');
           const key=owner+':'+chat.id;
-          if(visible.length&&historyWarmStamps.current[key]!==signature){
+          if(pwaInboxSummary.current?.owner!==owner&&visible.length&&historyWarmStamps.current[key]!==signature){
             await writeChatHistory(owner,chat.id,visible,readCache.current[chat.id]||'').catch(()=>{});
             historyWarmStamps.current[key]=signature;
           }
@@ -2195,6 +2231,8 @@ export default function Home() {
     chatPositionedRef.current = null;
     previousLast.current = ''; stickToBottom.current = false;
     const id = activeChat;
+    const historyPageSize=isNativeMediaRuntime()?200:50;
+    const unreadBeforeSize=isNativeMediaRuntime()?30:10;
     void supabase.from('conversation_user_state').upsert({ conversation_id: id, user_id: user.id }, { onConflict: 'conversation_id,user_id', ignoreDuplicates: true });
     const refresh = async () => {
       if (!alive || !cacheHydrated || document.visibilityState === 'hidden' || firstLoadPending || refreshing) return;
@@ -2202,7 +2240,7 @@ export default function Home() {
       if (firstLoad) firstLoadPending = true;
       try {
       const [messageResult, entryStateResult] = await Promise.all([
-        (()=>{let query=supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null);const upper=historyNewest.current;if(!firstLoad&&historyNewer.current&&upper)query=query.or(`created_at.lt.${upper.created_at},and(created_at.eq.${upper.created_at},id.lte.${upper.id})`);const run=()=>chatDeadline(signal=>query.order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200).abortSignal(signal));return isNativeMediaRuntime()?run():traceDiagnostic('history',run);})(),
+        (()=>{let query=supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null);const upper=historyNewest.current;if(!firstLoad&&historyNewer.current&&upper)query=query.or(`created_at.lt.${upper.created_at},and(created_at.eq.${upper.created_at},id.lte.${upper.id})`);const run=()=>chatDeadline(signal=>query.order('created_at',{ascending:false}).order('id',{ascending:false}).limit(historyPageSize).abortSignal(signal));return isNativeMediaRuntime()?run():traceDiagnostic('history',run);})(),
         firstLoad ? chatDeadline(signal=>supabase.from('conversation_user_state').select('last_read_at')
           .eq('conversation_id', id).eq('user_id', user.id).abortSignal(signal).maybeSingle()) : Promise.resolve(null),
       ]);
@@ -2216,22 +2254,28 @@ export default function Home() {
         const readAt=[readCache.current[id]||'',entryStateResult?.data?.last_read_at||''].sort((a,b)=>chatTimeKey(a).localeCompare(chatTimeKey(b)))[1];
         const latest=incoming[incoming.length-1],cachedUpper=historyNewest.current,recent=incoming;let restoredCached=false;
         if(cachedUpper&&(historyNewer.current||historyTouched.current)){
-          const {data:windowRows,error:windowError}=await chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${cachedUpper.created_at},and(created_at.eq.${cachedUpper.created_at},id.lte.${cachedUpper.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200).abortSignal(signal));
+          const {data:windowRows,error:windowError}=await chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${cachedUpper.created_at},and(created_at.eq.${cachedUpper.created_at},id.lte.${cachedUpper.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(historyPageSize).abortSignal(signal));
           if(windowError)throw windowError;if(!alive)return;incoming=((windowRows||[])as Message[]).reverse();
           if(incoming.length){restoredCached=true;setNewerHistory(!!latest&&compareChatMessages(latest,incoming[incoming.length-1])>0);}else{incoming=recent;recentered=true;setNewerHistory(false);}
         }
-        if(!restoredCached&&readAt&&latest?.sender_id!==user.id&&incoming.length&&chatTimeKey(incoming[0].created_at)>chatTimeKey(readAt)){
-          const {data:unreadRow,error:unreadError}=await chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).neq('sender_id',user.id).gt('created_at',readAt).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(1).abortSignal(signal).maybeSingle());
+        if(!restoredCached&&readAt&&(!isNativeMediaRuntime()||latest?.sender_id!==user.id)&&incoming.length&&chatTimeKey(incoming[0].created_at)>chatTimeKey(readAt)){
+          const visibility=visibilityFilter.current;
+          const cleared=visibility.clearedChats[id];
+          const boundary=!isNativeMediaRuntime()&&cleared&&chatTimeKey(cleared)>chatTimeKey(readAt)?cleared:readAt;
+          const hidden=visibility.hiddenMessages.filter(value=>/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value));
+          let unreadQuery=supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).neq('sender_id',user.id).gt('created_at',boundary);
+          if(!isNativeMediaRuntime()&&hidden.length)unreadQuery=unreadQuery.not('id','in','('+hidden.join(',')+')');
+          const {data:unreadRow,error:unreadError}=await chatDeadline(signal=>unreadQuery.order('created_at',{ascending:true}).order('id',{ascending:true}).limit(1).abortSignal(signal).maybeSingle());
           if(unreadError)throw unreadError;if(!alive)return;
           if(unreadRow){const anchor=unreadRow as Message;const [before,after]=await Promise.all([
-            chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.lt.${anchor.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(30).abortSignal(signal)),
-            chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.gt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.gte.${anchor.id})`).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(170).abortSignal(signal))
+            chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.lt.${anchor.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(unreadBeforeSize).abortSignal(signal)),
+            chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.gt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.gte.${anchor.id})`).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(historyPageSize-unreadBeforeSize).abortSignal(signal))
           ]);if(before.error||after.error)throw before.error||after.error;if(!alive)return;
             incoming=[...((before.data||[])as Message[]).reverse(),...(after.data||[])as Message[]];recentered=true;
             setNewerHistory(!!latest&&!!incoming.length&&compareChatMessages(latest,incoming[incoming.length-1])>0);
           }
         }
-        setHistoryHasMore(recentered?incoming.length>=30:incoming.length===200);
+        setHistoryHasMore(recentered?incoming.length>=unreadBeforeSize:incoming.length===historyPageSize);
       }
       for(const row of incoming)if(row.deleted_at){serverDeleted.current.add(row.id);void dropCachedMessage(user.id,id,row.id).catch(()=>{});}
       if(recentered&&!historyTouched.current)chatPositionedRef.current=null;
@@ -2250,16 +2294,16 @@ export default function Home() {
         const unreadIndex = displayed.findIndex(m => m.sender_id !== user.id && m.created_at > readAt);
         let anchorIndex = unreadIndex >= 0 ? Math.max(0, unreadIndex - 1) : displayed.length - 1;
         // If my own message is the newest, return to it rather than a stale read receipt.
-        if (displayed[displayed.length-1]?.sender_id === user.id) anchorIndex = displayed.length - 1;
+        if (isNativeMediaRuntime()&&displayed[displayed.length-1]?.sender_id===user.id) anchorIndex=displayed.length-1;
         setChatReadingEntry({ chatId:id, readAt,
           firstUnreadId:unreadIndex >= 0 ? displayed[unreadIndex].id : null,
           anchorId:displayed[anchorIndex]?.id || null });
       }
       setMessages(prev => {
-        // A 500-row response is a recent window, not proof that older cached
+        // A full page is a recent window, not proof that older cached
         // messages were deleted. A shorter complete response supersedes cache.
         const firstIncoming=incoming[0];
-        const older=!recentered&&incoming.length===200 ? prev.filter(m=>m.conversation_id===id&&firstIncoming&&compareChatMessages(m,firstIncoming)<0&&!m.deleted_at&&!serverDeleted.current.has(m.id)) : [];
+        const older=!recentered&&incoming.length===historyPageSize ? prev.filter(m=>m.conversation_id===id&&firstIncoming&&compareChatMessages(m,firstIncoming)<0&&!m.deleted_at&&!serverDeleted.current.has(m.id)) : [];
         const queued=prev.filter(m=>m.id.startsWith('local-')&&m.conversation_id===id);
         const merged=[...older,...incoming,...queued].filter(m=>!m.deleted_at&&!serverDeleted.current.has(m.id)).sort(compareChatMessages);
         if(prev.length===merged.length&&prev.every((m,i)=>m.id===merged[i].id&&m.body===merged[i].body&&m.edited_at===merged[i].edited_at&&m.deleted_at===merged[i].deleted_at&&m.attachment_path===merged[i].attachment_path))return prev;
@@ -2339,6 +2383,7 @@ export default function Home() {
     if(!supabase||!user||!activeChat||historyPaging.current||!(forward?historyNewer.current:historyHasMore))return;
     const id=activeChat,generation=historyGeneration.current,cursor=(forward?historyNewest.current:historyOldest.current)||(forward?visibleMessages[visibleMessages.length-1]:visibleMessages[0]);
     if(!cursor)return;
+    const scrollPageSize=isNativeMediaRuntime()?120:50;
     historyPaging.current=true;
     setHistoryLoadingMore(true);
     const root=scrollRef.current;
@@ -2350,13 +2395,13 @@ export default function Home() {
       const merge=(rows:Message[])=>setMessages(prev=>{const ids=new Set(prev.map(m=>m.id)),added=rows.filter(m=>!ids.has(m.id)&&!m.deleted_at&&!serverDeleted.current.has(m.id));if(!added.length)return prev;if(forward){historyAppend.current=true;stickToBottom.current=false;}return[...prev,...added].sort(compareChatMessages);});
       if(cached?.messages.length)merge(cached.messages);
       const {data,error}=await supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null)
-        .or(`created_at.${forward?'gt':'lt'}.${cursor.created_at},and(created_at.eq.${cursor.created_at},id.${forward?'gt':'lt'}.${cursor.id})`).order('created_at',{ascending:forward}).order('id',{ascending:forward}).limit(120);
+        .or(`created_at.${forward?'gt':'lt'}.${cursor.created_at},and(created_at.eq.${cursor.created_at},id.${forward?'gt':'lt'}.${cursor.id})`).order('created_at',{ascending:forward}).order('id',{ascending:forward}).limit(scrollPageSize);
       if(error)throw error;
       if(activeChatRef.current!==id||historyGeneration.current!==generation)return;
       const rows=(forward?(data||[]):[...(data||[])].reverse())as Message[];
       for(const row of rows)if(row.deleted_at){serverDeleted.current.add(row.id);await dropCachedMessage(user.id,id,row.id).catch(()=>{});}
       if(rows.length){if(forward)historyNewest.current=rows[rows.length-1];else historyOldest.current=rows[0];merge(rows);}
-      if(forward)setNewerHistory(rows.length===120);else setHistoryHasMore(rows.length===120);
+      if(forward)setNewerHistory(rows.length===scrollPageSize);else setHistoryHasMore(rows.length===scrollPageSize);
     }catch(e){if(historyGeneration.current===generation){olderHistoryAnchor.current=null;setNotice('Не удалось загрузить историю: '+(e instanceof Error?e.message:String(e)));}}
     finally{if(historyGeneration.current===generation){historyPaging.current=false;setHistoryLoadingMore(false);}}
   }
