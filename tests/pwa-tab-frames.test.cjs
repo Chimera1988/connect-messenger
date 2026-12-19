@@ -17,6 +17,7 @@ test('PWA tab cards share soft endcaps while lists retain square interior edges'
       const dialogs = `<div class="dialog-entry"><button class="dialog-row">Чат</button></div>`;
       const contacts = `<button class="contact-row">Контакт</button>`;
       const row = `<button class="settings-menu-row">Пункт</button>`;
+      const callRow = `<div class="connect-call-history-item"><span class="connect-call-history-avatar">А</span><div class="connect-call-history-details"><strong>Контакт</strong><small>Исходящий · 0:11</small></div><div class="connect-call-history-actions"><div class="connect-call-history-date"><time>19 дек. 2026 г.</time><span>10:00</span></div><button class="connect-call-redial" aria-label="Перезвонить">☎</button></div></div>`;
       await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}\n${calls}</style>
         <main class="connect-app ${theme}" data-connect-pwa-list-parity="true" style="--accent:#198f78">
           <div class="main-view">
@@ -31,7 +32,7 @@ test('PWA tab cards share soft endcaps while lists retain square interior edges'
               <div class="settings-segment-start settings-segment-end">${row}</div></div>
             </div>
           </div>
-          <div class="connect-pwa-call-journal"><div class="connect-call-history-list"><div class="connect-call-history-item">Звонок</div></div></div>
+          <div class="connect-pwa-call-journal" style="position:fixed;inset:0 12px auto;z-index:100"><div class="connect-call-history-list">${callRow.repeat(3)}</div></div>
           <nav class="bottom-nav"></nav>
         </main>`);
       const ends = selector=>page.locator(selector).evaluateAll(els=>els.map(el=>{
@@ -39,15 +40,25 @@ test('PWA tab cards share soft endcaps while lists retain square interior edges'
         return ['borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius'].map(k=>parseFloat(s[k]));
       }));
       for(const selector of ['.search-field','.settings-profile','.bottom-nav']) assert.deepEqual(await ends(selector),[[999,999,999,999]],selector);
-      for(const selector of ['#single-chat .dialog-entry','#single-chat .dialog-row','#single-contact .contact-row','.connect-call-history-list'])
+      for(const selector of ['#single-chat .dialog-entry','#single-chat .dialog-row','#single-contact .contact-row'])
         assert.deepEqual(await ends(selector),[[32,32,32,32]],selector);
       for(const selector of ['#many-chats .dialog-entry','#many-contacts .contact-row'])
         assert.deepEqual(await ends(selector),[[32,32,0,0],[0,0,0,0],[0,0,32,32]],selector);
       assert.deepEqual(await ends('.settings-menu > div'),[[32,32,0,0],[0,0,0,0],[0,0,32,32],[32,32,32,32]]);
       assert.equal(await page.locator('#single-chat .dialog-entry').evaluate(el=>getComputedStyle(el).overflow),'visible','chat menu must not be clipped');
+      const callCards = page.locator('.connect-call-history-item');
+      assert.deepEqual(await ends('.connect-call-history-item'),[[32,32,32,32],[32,32,32,32],[32,32,32,32]]);
+      const boxes = await Promise.all([0,1,2].map(i=>callCards.nth(i).boundingBox()));
+      assert.deepEqual(boxes.slice(1).map((box,i)=>box.y-boxes[i].y-boxes[i].height),[6,6]);
+      assert.ok(boxes.every(box=>box.x>=0&&box.x+box.width<=width));
+      const redial = page.getByRole('button',{name:'Перезвонить'}).nth(1);
+      await redial.evaluate(el=>el.addEventListener('click',()=>el.dataset.clicked='yes'));
+      await redial.tap({timeout:2000});
+      assert.equal(await redial.getAttribute('data-clicked'),'yes');
       await page.locator('.connect-app').evaluate(el=>el.removeAttribute('data-connect-pwa-list-parity'));
       assert.deepEqual(await ends('#single-chat .dialog-entry'),[[19,19,19,19]]);
       assert.deepEqual(await ends('.connect-call-history-list'),[[22,22,22,22]]);
+      assert.deepEqual(await ends('.connect-call-history-item'),[[0,0,0,0],[0,0,0,0],[0,0,0,0]]);
       await page.close();
     }
   } finally {await browser.close();}
