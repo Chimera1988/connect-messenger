@@ -16,6 +16,7 @@ import { prefetchCachedMedia, prefetchChatAudio, prefetchStickerWebp } from '../
 import { readChatHistory, prewarmChatHistory, readOlderChatHistory, readNewerChatHistory, writeChatHistory, wipeChatHistory, dropCachedMessage, dropCachedMessageById, wipeUserHistory } from '../lib/chat-history-cache';
 import {compareChatMessages,chatTimeKey} from '../lib/chat-order';
 import { makePhotoPreview, photoPreviewPath, supportsPhotoPreview } from '../lib/chat-thumbnails';
+import { chatDeadline, missingPhotoThumbnail } from '../lib/chat-recovery';
 import { connectOptimizeMedia } from '../lib/connect-media-optimizer'; // CONNECT_PWA_SAFE_MEDIA_OPTIMIZATION_V1_20261115
 import { prepareStickerFile } from '../lib/sticker-webp'; // CONNECT_PWA_STICKER_WEBP_EDITOR_20261115
 import { convertStickerWebpOnServer } from '../lib/sticker-webp-transport'; // CONNECT_PWA_STICKER_BINARY_TRANSPORT_FIX4_20261115
@@ -51,7 +52,14 @@ const supabaseFetch: typeof fetch = (input, init) => {
     ? window.location.origin + '/supabase/' + original.slice(supabaseUrl.length + 1)
     : original;
   // Preserve headers, method and body when the SDK passes a Request object.
-  return fetch(input instanceof Request ? new Request(proxied, input) : proxied, init);
+  const target=input instanceof Request ? new Request(proxied, input) : proxied;
+  const path=original.startsWith(supabaseUrl+'/')?new URL(original).pathname:'';
+  // Keep the deadline scoped to chat traffic. Large resumable uploads use their own watchdog.
+  const limit=path.startsWith('/storage/v1/object/sign/')?10000:
+    path.startsWith('/storage/v1/object/')?(path.endsWith('__thumb.webp')?8000:45000):
+    /^(?:\/rest\/v1\/(?:messages|conversation_user_state)(?:\/|$)|\/auth\/v1\/)/.test(path)?15000:0;
+  if(!limit)return fetch(target,init);
+  return chatDeadline(signal=>fetch(target,{...init,signal}),limit,init?.signal??(target instanceof Request?target.signal:undefined));
 };
 // Signed media URLs are used directly by <img>, <audio>, <video> and fetch().
 // The SDK custom fetch cannot intercept those browser requests, so route them
@@ -89,6 +97,7 @@ const signedMediaLinks=createSignedMediaCache({
   sign:async(_viewer,bucket,path)=>{
     if(!supabase)return;
     const {data,error}=await supabase.storage.from(bucket).createSignedUrl(path,3600);
+    if(missingPhotoThumbnail(bucket,path,error))return null;
     return !error&&data?.signedUrl?mediaUrl(data.signedUrl):undefined;
   },
 });
@@ -1450,8 +1459,10 @@ export default function Home() {
     if (!supabase || !user || !activeChat || busy) return;
     const body=stickerBody(pack,id);if (!stickerFromBody(body)) return;
     setBusy(true);setNotice('');
-    const {data,error}=await supabase.from('messages').insert({conversation_id:activeChat,sender_id:user.id,body,reply_to:replyTo?.id||null}).select(MESSAGE_COLUMNS).single();
-    setBusy(false);
+    const result=await chatDeadline(signal=>supabase.from('messages').insert({conversation_id:activeChat,sender_id:user.id,body,reply_to:replyTo?.id||null}).select(MESSAGE_COLUMNS).abortSignal(signal).single())
+      .catch(()=>({data:null,error:{message:'Сервер не ответил. Проверь чат перед повтором.'}}))
+      .finally(()=>setBusy(false));
+    const {data,error}=result;
     if (error || !data){setNotice('Не удалось отправить стикер: '+(error?.message||'Ошибка'));return;}
     setReplyTo(null);setStickerPicker(false);
     const key=pack+':'+id;
@@ -1624,6 +1635,15 @@ export default function Home() {
       window.clearInterval(timer);
     };
   },[verifyAuth,denyPrivateAccess]);
+  useEffect(()=>{
+    if(connectionStatus!=='reconnecting')return;
+    let running=false;
+    const retry=window.setInterval(()=>{
+      if(running||document.visibilityState!=='visible'||navigator.onLine===false)return;
+      running=true;void verifyAuth().finally(()=>{running=false;});
+    },15000);
+    return()=>window.clearInterval(retry);
+  },[connectionStatus,verifyAuth]);
 
   // Re-register the current FCM token after login or token rotation, not only
   // when the user manually opens the notification settings screen.
@@ -1834,8 +1854,10 @@ export default function Home() {
       return;
     }
     setBusy(true);
-    const {error}=await supabase.from('messages').insert({conversation_id:activeChat,sender_id:user.id,body:`[[connect-custom-sticker:${st.id}]]`,reply_to:replyTo?.id||null});
-    setBusy(false);if(error)setNotice(error.message);else{setStickerPicker(false);setReplyTo(null);}
+    const {error}=await chatDeadline(signal=>supabase.from('messages').insert({conversation_id:activeChat,sender_id:user.id,body:`[[connect-custom-sticker:${st.id}]]`,reply_to:replyTo?.id||null}).abortSignal(signal))
+      .catch(()=>({error:{message:'Сервер не ответил. Проверь чат перед повтором.'}}))
+      .finally(()=>setBusy(false));
+    if(error)setNotice(error.message);else{setStickerPicker(false);setReplyTo(null);}
   }
   async function inviteMember(){
     if(!inviteEmail.trim()||busy)return;
@@ -2136,9 +2158,9 @@ export default function Home() {
       if (firstLoad) firstLoadPending = true;
       try {
       const [messageResult, entryStateResult] = await Promise.all([
-        (()=>{let query=supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null);const upper=historyNewest.current;if(!firstLoad&&historyNewer.current&&upper)query=query.or(`created_at.lt.${upper.created_at},and(created_at.eq.${upper.created_at},id.lte.${upper.id})`);return query.order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200);})(),
-        firstLoad ? supabase.from('conversation_user_state').select('last_read_at')
-          .eq('conversation_id', id).eq('user_id', user.id).maybeSingle() : Promise.resolve(null),
+        (()=>{let query=supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null);const upper=historyNewest.current;if(!firstLoad&&historyNewer.current&&upper)query=query.or(`created_at.lt.${upper.created_at},and(created_at.eq.${upper.created_at},id.lte.${upper.id})`);return chatDeadline(signal=>query.order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200).abortSignal(signal));})(),
+        firstLoad ? chatDeadline(signal=>supabase.from('conversation_user_state').select('last_read_at')
+          .eq('conversation_id', id).eq('user_id', user.id).abortSignal(signal).maybeSingle()) : Promise.resolve(null),
       ]);
       refreshing = false;
       if (!alive) return;
@@ -2150,16 +2172,16 @@ export default function Home() {
         const readAt=[readCache.current[id]||'',entryStateResult?.data?.last_read_at||''].sort((a,b)=>chatTimeKey(a).localeCompare(chatTimeKey(b)))[1];
         const latest=incoming[incoming.length-1],cachedUpper=historyNewest.current,recent=incoming;let restoredCached=false;
         if(cachedUpper&&(historyNewer.current||historyTouched.current)){
-          const {data:windowRows,error:windowError}=await supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${cachedUpper.created_at},and(created_at.eq.${cachedUpper.created_at},id.lte.${cachedUpper.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200);
+          const {data:windowRows,error:windowError}=await chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${cachedUpper.created_at},and(created_at.eq.${cachedUpper.created_at},id.lte.${cachedUpper.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200).abortSignal(signal));
           if(windowError)throw windowError;if(!alive)return;incoming=((windowRows||[])as Message[]).reverse();
           if(incoming.length){restoredCached=true;setNewerHistory(!!latest&&compareChatMessages(latest,incoming[incoming.length-1])>0);}else{incoming=recent;recentered=true;setNewerHistory(false);}
         }
         if(!restoredCached&&readAt&&latest?.sender_id!==user.id&&incoming.length&&chatTimeKey(incoming[0].created_at)>chatTimeKey(readAt)){
-          const {data:unreadRow,error:unreadError}=await supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).neq('sender_id',user.id).gt('created_at',readAt).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(1).maybeSingle();
+          const {data:unreadRow,error:unreadError}=await chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).neq('sender_id',user.id).gt('created_at',readAt).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(1).abortSignal(signal).maybeSingle());
           if(unreadError)throw unreadError;if(!alive)return;
           if(unreadRow){const anchor=unreadRow as Message;const [before,after]=await Promise.all([
-            supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.lt.${anchor.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(30),
-            supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.gt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.gte.${anchor.id})`).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(170)
+            chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.lt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.lt.${anchor.id})`).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(30).abortSignal(signal)),
+            chatDeadline(signal=>supabase.from('messages').select(MESSAGE_COLUMNS).eq('conversation_id',id).is('deleted_at',null).or(`created_at.gt.${anchor.created_at},and(created_at.eq.${anchor.created_at},id.gte.${anchor.id})`).order('created_at',{ascending:true}).order('id',{ascending:true}).limit(170).abortSignal(signal))
           ]);if(before.error||after.error)throw before.error||after.error;if(!alive)return;
             incoming=[...((before.data||[])as Message[]).reverse(),...(after.data||[])as Message[]];recentered=true;
             setNewerHistory(!!latest&&!!incoming.length&&compareChatMessages(latest,incoming[incoming.length-1])>0);
@@ -2248,7 +2270,9 @@ export default function Home() {
     const interval = window.setInterval(() => { void refresh(); }, 3000);
     const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online',onVisible);
     return () => {
+      window.removeEventListener('online',onVisible);
       historyGeneration.current++;
       alive = false; window.clearInterval(interval); document.removeEventListener('visibilitychange', onVisible);
       if (scrollCheckFrame.current !== null) cancelAnimationFrame(scrollCheckFrame.current);
@@ -2837,8 +2861,13 @@ const currentName = selected?.other?.display_name || 'Собеседник';
     const body=draft.trim(),chat=activeChat,reply=replyTo?.id||null;
     setBusy(true);setNotice('');
     if(editing){
-      const {error}=await supabase.from('messages').update({body}).eq('id',editing.id).eq('sender_id',user.id);
-      setBusy(false);if(error){setNotice('Не удалось изменить: '+error.message);return;}
+      try {
+        const {error}=await chatDeadline(signal=>supabase.from('messages').update({body}).eq('id',editing.id).eq('sender_id',user.id).abortSignal(signal));
+        if(error)throw error;
+      } catch(error) {
+        setNotice('Не удалось подтвердить изменение сообщения. Проверь чат перед повтором.');
+        return;
+      } finally {setBusy(false);}
       setMessages(prev=>prev.map(m=>m.id===editing.id?{...m,body,edited_at:new Date().toISOString()}:m));
       cancelCompose();return;
     }
@@ -2850,16 +2879,18 @@ const currentName = selected?.other?.display_name || 'Собеседник';
     setMessages(prev=>[...prev,optimistic].sort(compareChatMessages));
     setDraft('');setReplyTo(null);lastKeypress.current=0;void updateTyping(chat,false);
     requestAnimationFrame(()=>{const el=scrollRef.current;if(el&&activeChat===chat)el.scrollTop=el.scrollHeight;});
-    const {data,error}=await supabase.from('messages').insert({conversation_id:chat,sender_id:user.id,body,reply_to:reply}).select(MESSAGE_COLUMNS).single();
-    setBusy(false);
-    if(error||!data){
+    let m:Message;
+    try {
+      const {data,error}=await chatDeadline(signal=>supabase.from('messages').insert({conversation_id:chat,sender_id:user.id,body,reply_to:reply}).select(MESSAGE_COLUMNS).abortSignal(signal).single());
+      if(error||!data)throw error||Error('Не удалось отправить');
+      m=data as Message;
+    } catch(error) {
       setMessages(prev=>prev.filter(m=>m.id!==tempId));
-      if(activeChat===chat){setDraft(current=>current||body);setReplyTo(current=>current||replyTo);}
-      setNotice('Не удалось отправить: '+(error?.message||'Ошибка'));
+      if(activeChatRef.current===chat&&activePreviewUser.current===user.id){setDraft(current=>current||body);setReplyTo(current=>current||replyTo);}
+      setNotice('Не удалось подтвердить отправку. Проверь чат перед повтором.');
       if(optimisticSend.current?.id===tempId)optimisticSend.current=null;
       return;
-    }
-    const m=data as Message;
+    } finally {setBusy(false);}
     if(optimisticSend.current?.id===tempId)optimisticSend.current=null;
     setMessages(prev=>{
       const without=prev.filter(x=>x.id!==tempId);
@@ -3096,8 +3127,63 @@ const currentName = selected?.other?.display_name || 'Собеседник';
       setPendingFiles([]);
       return;
     }
-    if(media.length===1){await sendAttachment(media[0]);setPendingFiles([]);return}
+    if(media.length===1){if(await sendAttachment(media[0]))setPendingFiles(prev=>prev.filter(file=>file!==media[0]));return}
     await sendAlbum(media);
+  }
+  async function storePhotoAttachment(
+    client:NonNullable<typeof supabase>,path:string,file:File,
+  ):Promise<string>{
+    const size=await chatDeadline(()=>connectImageFileSize(file),8000).catch(()=>null);
+    if(!size||size.width>=100000||size.height>=100000)return path;
+    const preview=await chatDeadline(()=>makePhotoPreview(file),8000).catch(()=>null);
+    if(!preview)return path;
+    const originalPath=path+`__img_${size.width}x${size.height}`;
+    try {
+      const {error}=await chatDeadline(()=>client.storage.from('connect-attachments').upload(
+        photoPreviewPath(originalPath),preview,{contentType:'image/webp',upsert:false}
+      ),8000);
+      if(!error)return originalPath;
+    } catch { /* Optional thumbnail: use the original, without advertising a nonexistent preview. */ }
+    return path;
+  }
+  async function uploadChatFile(
+    client:NonNullable<typeof supabase>,path:string,file:File,accessToken:string,onProgress:(value:number)=>void,
+  ){
+    const contentType=file.type||'application/octet-stream';
+    if(file.size<=6*1024*1024){
+      const {error}=await chatDeadline(()=>client.storage.from('connect-attachments')
+        .upload(path,file,{contentType,upsert:false}),50000);
+      if(error)throw error;
+      return;
+    }
+    await new Promise<void>((resolve,reject)=>{
+      let timer:ReturnType<typeof setTimeout>;
+      let settled=false;
+      const finish=(error?:unknown)=>{
+        if(settled)return;
+        settled=true;clearTimeout(timer);
+        if(error)reject(error);else resolve();
+      };
+      const arm=()=>{
+        clearTimeout(timer);
+        timer=setTimeout(()=>{
+          finish(new DOMException('Загрузка остановилась: сервер не ответил','TimeoutError'));
+          void upload.abort().catch(()=>{});
+        },75000);
+      };
+      const upload=new tus.Upload(file,{
+        endpoint:useSupabaseProxy?window.location.origin+'/supabase-storage/storage/v1/upload/resumable':`${supabaseUrl.replace('.supabase.co','.storage.supabase.co')}/storage/v1/upload/resumable`,
+        retryDelays:[0,3000,5000,10000,20000],headers:{authorization:`Bearer ${accessToken}`,'x-upsert':'false'},
+        uploadDataDuringCreation:true,removeFingerprintOnSuccess:true,
+        metadata:{bucketName:'connect-attachments',objectName:path,contentType},chunkSize:6*1024*1024,
+        onError:finish,onSuccess:()=>finish(),onProgress:(done,total)=>{
+          if(settled)return;
+          arm();if(total>0)onProgress(done/total);
+        },
+      });
+      arm();
+      try{upload.start();}catch(error){finish(error);}
+    });
   }
   async function sendAlbum(files:File[]){
     if(!supabase||!user||!activeChat||busy||files.length<2)return;
@@ -3105,7 +3191,7 @@ const currentName = selected?.other?.display_name || 'Собеседник';
     setBusy(true);setUploadProgress(0);setNotice('');
     const items:AlbumItem[]=[];
     try{
-      const {data:{session}}=await client.auth.getSession();
+      const {data:{session}}=await chatDeadline(()=>client.auth.getSession());
       if(!session)throw Error('Сессия завершена');
       for(let i=0;i<files.length;i++){
         let file=files[i];
@@ -3113,13 +3199,9 @@ const currentName = selected?.other?.display_name || 'Собеседник';
         const prepared=await connectOptimizeMedia(file,{native:isNativeMediaRuntime(),onProgress:f=>setUploadProgress(Math.round(((i+f*.35)/files.length)*100))});
         file=prepared.file;
         let path=`${chatId}/${uid}/${crypto.randomUUID()}`;
-        let thumb:Blob|null=null,poster:Blob|null=null;
+        let poster:Blob|null=null;
         if(file.type.startsWith('image/') && file.type!=='image/gif'){
-          const size=await connectImageFileSize(file);
-          if(size&&size.width<100000&&size.height<100000){
-            path+=`__img_${size.width}x${size.height}`;
-            thumb=await makePhotoPreview(file);
-          }
+          path=await storePhotoAttachment(client,path,file);
         } else if(file.type.startsWith('video/')){
           const info=await connectVideoFilePreview(file);
           if(info&&info.size.width<100000&&info.size.height<100000){
@@ -3127,40 +3209,27 @@ const currentName = selected?.other?.display_name || 'Собеседник';
             poster=info.poster;
           }
         }
-        if(file.size<=6*1024*1024){
-          const {error}=await client.storage.from('connect-attachments').upload(path,file,{contentType:file.type||'application/octet-stream',upsert:false});
-          if(error)throw error;
-        }else{
-          await new Promise<void>((resolve,reject)=>{
-            const upload=new tus.Upload(file,{
-              endpoint:useSupabaseProxy?window.location.origin+'/supabase-storage/storage/v1/upload/resumable':`${supabaseUrl.replace('.supabase.co','.storage.supabase.co')}/storage/v1/upload/resumable`,
-              retryDelays:[0,3000,5000,10000,20000],headers:{authorization:`Bearer ${session.access_token}`,'x-upsert':'false'},
-              uploadDataDuringCreation:true,removeFingerprintOnSuccess:true,
-              metadata:{bucketName:'connect-attachments',objectName:path,contentType:file.type||'application/octet-stream'},chunkSize:6*1024*1024,
-              onError:reject,onSuccess:()=>resolve(),onProgress:(done,total)=>setUploadProgress(Math.round(((i+done/total)/files.length)*100))
-            });upload.start();
-          });
-        }
-        if(thumb)await client.storage.from('connect-attachments').upload(photoPreviewPath(path),thumb,{contentType:'image/webp',upsert:false}).catch(()=>{});
-        if(poster)await client.storage.from('connect-attachments').upload(path+'__poster.jpg',poster,{contentType:'image/jpeg',upsert:false}).catch(()=>{});
+        await uploadChatFile(client,path,file,session.access_token,f=>setUploadProgress(Math.round(((i+f)/files.length)*100)));
+        if(poster)void client.storage.from('connect-attachments').upload(path+'__poster.jpg',poster,{contentType:'image/jpeg',upsert:false}).catch(()=>{});
         items.push({path,name:file.name.slice(0,240),kind:file.type.startsWith('video/')?'video':'image'});
         setUploadProgress(Math.round((i+1)/files.length*100));
       }
-      const {data,error}=await client.from('messages').insert({conversation_id:chatId,sender_id:uid,body:ALBUM_PREFIX+JSON.stringify(items)+']]',reply_to:replyTo?.id||null}).select(MESSAGE_COLUMNS).single();
+      const {data,error}=await chatDeadline(signal=>client.from('messages').insert({conversation_id:chatId,sender_id:uid,body:ALBUM_PREFIX+JSON.stringify(items)+']]',reply_to:replyTo?.id||null}).select(MESSAGE_COLUMNS).abortSignal(signal).single());
       if(error||!data)throw error||Error('Не удалось создать альбом');
       const m=data as Message;
       setMessages(prev=>prev.some(x=>x.id===m.id)?prev:[...prev,m]);
       setLatest(prev=>({...prev,[chatId]:m}));
       setReplyTo(null);setPendingFiles([]);
-      const urls=await Promise.all(items.map(async x=>({path:x.path,url:await resolveAttachmentMedia(x.path,uid)})));
-      setAttachmentUrls(prev=>{if(mediaCacheOwner()!==uid)return prev;const next={...prev};urls.forEach(x=>{if(x.url)next[x.path]=x.url});return next});
+      void Promise.allSettled(items.map(async x=>({path:x.path,url:await resolveAttachmentMedia(x.path,uid)}))).then(urls=>{
+        setAttachmentUrls(prev=>{if(mediaCacheOwner()!==uid)return prev;const next={...prev};urls.forEach(x=>{if(x.status==='fulfilled'&&x.value.url)next[x.value.path]=x.value.url});return next;});
+      });
       requestAnimationFrame(()=>{if(scrollRef.current)scrollRef.current.scrollTop=scrollRef.current.scrollHeight});
     }catch(e){setNotice('Не удалось отправить альбом: '+(e instanceof Error?e.message:String(e)))}
     finally{setBusy(false);setUploadProgress(null)}
   }
   async function sendAttachment(file: File, kindOverride?: 'audio') {
-    if (!supabase || !user || !activeChat || busy) return;
-    if (file.size < 1 || file.size > 100*1024*1024) {setNotice('Максимальный размер файла — 100 МБ');return;}
+    if (!supabase || !user || !activeChat || busy) return false;
+    if (file.size < 1 || file.size > 100*1024*1024) {setNotice('Максимальный размер файла — 100 МБ');return false;}
     const chatId=activeChat;
     const kind = kindOverride || (file.type.startsWith('image/')?'image':file.type.startsWith('video/')?'video':'file');
     let path=`${chatId}/${user.id}/${crypto.randomUUID()}`;
@@ -3176,17 +3245,8 @@ const currentName = selected?.other?.display_name || 'Собеседник';
         const localVoiceUrl=URL.createObjectURL(file);
         void prewarmChatWave(user.id,path,localVoiceUrl,file.size).finally(()=>URL.revokeObjectURL(localVoiceUrl));
       }
-      // The dimensions travel with the storage path, so the recipient can reserve
-      // an accurate layout before downloading a newly sent photo.
-      if (kind === 'image' && !/^sticker-\d+\.(?:png|webp|gif|jpe?g)$/i.test(file.name)) {
-        const size = await connectImageFileSize(file);
-        if (size && size.width < 100000 && size.height < 100000)
-          path += `__img_${size.width}x${size.height}`;
-      }
-      // Create a reliable first-frame preview once for each ordinary video.
-      // The dimensions go in its storage path so layout is stable before downloading.
-      let photoPreview: Blob | null = null;
-      if(kind==='image' && supportsPhotoPreview(path))photoPreview=await makePhotoPreview(file);
+      if(kind==='image'&&!/^sticker-\d+\.(?:png|webp|gif|jpe?g)$/i.test(file.name))
+        path=await storePhotoAttachment(supabase,path,file);
       let videoPoster: Blob | null = null;
       if (kind === 'video') {
         const preview = await connectVideoFilePreview(file);
@@ -3195,53 +3255,30 @@ const currentName = selected?.other?.display_name || 'Собеседник';
           videoPoster = preview.poster;
         }
       }
-      const {data:{session}}=await supabase.auth.getSession();
+      const {data:{session}}=await chatDeadline(()=>supabase.auth.getSession());
       if(!session) throw new Error('Сессия завершена. Войдите снова.');
-      if (file.size <= 6*1024*1024) {
-        const {error}=await supabase.storage.from('connect-attachments').upload(path,file,{contentType:file.type || 'application/octet-stream',upsert:false});
-        if(error) throw error;
-      } else {
-        await new Promise<void>((resolve,reject)=>{
-          const upload=new tus.Upload(file,{
-            endpoint:useSupabaseProxy ? window.location.origin + '/supabase-storage/storage/v1/upload/resumable' : `${supabaseUrl.replace('.supabase.co','.storage.supabase.co')}/storage/v1/upload/resumable`,
-            retryDelays:[0,3000,5000,10000,20000],
-            headers:{authorization:`Bearer ${session.access_token}`,'x-upsert':'false'},
-            uploadDataDuringCreation:true,
-            removeFingerprintOnSuccess:true,
-            metadata:{bucketName:'connect-attachments',objectName:path,contentType:file.type || 'application/octet-stream'},
-            chunkSize:6*1024*1024,
-            onError:reject,
-            onSuccess:()=>resolve(),
-            onProgress:(done,total)=>setUploadProgress(Math.round(done/total*100)),
-          });
-          upload.start();
-        });
-      }
-      // Preview uploads are optional and never invalidate the original.
-      if(photoPreview && kind==='image'){
-        await supabase.storage.from('connect-attachments').upload(photoPreviewPath(path),photoPreview,
-          {contentType:'image/webp',upsert:false}).catch(()=>{});
-      }
-      // The still image is optional: upload failures must not block video messages.
-      if (videoPoster && kind === 'video') {
-        await supabase.storage.from('connect-attachments').upload(path + '__poster.jpg', videoPoster,
-          {contentType:'image/jpeg',upsert:false}).catch(() => {});
-      }
-      const {data,error}=await supabase.from('messages').insert({
+      await uploadChatFile(supabase,path,file,session.access_token,f=>setUploadProgress(Math.round(f*100)));
+      // Preview resolution or a poster upload cannot hold the composer busy.
+      if(videoPoster)void supabase.storage.from('connect-attachments').upload(path+'__poster.jpg',videoPoster,
+        {contentType:'image/jpeg',upsert:false}).catch(()=>{});
+      const {data,error}=await chatDeadline(signal=>supabase.from('messages').insert({
         conversation_id:chatId,sender_id:user.id,body:'',reply_to:replyTo?.id || null,
         attachment_path:path,attachment_name:file.name.slice(0,240),attachment_type:file.type || 'application/octet-stream',
         attachment_size:file.size,attachment_kind:kind
-      }).select(MESSAGE_COLUMNS).single();
+      }).select(MESSAGE_COLUMNS).abortSignal(signal).single());
       if(error || !data) throw error || new Error('Сообщение не создано');
       const m=data as Message;
       setMessages(prev=>prev.some(x=>x.id===m.id)?prev:[...prev,m]);
       setLatest(prev=>({...prev,[chatId]:m}));
       setReplyTo(null);
-      const signed=await resolveAttachmentMedia(path,user.id);
-      if(signed)setAttachmentUrls(prev=>mediaCacheOwner()===user.id?{...prev,[path]:signed}:prev);
+      void resolveAttachmentMedia(path,user.id).then(signed=>{
+        if(signed)setAttachmentUrls(prev=>mediaCacheOwner()===user.id?{...prev,[path]:signed}:prev);
+      }).catch(()=>{});
       requestAnimationFrame(()=>{const el=scrollRef.current;if(el)el.scrollTop=el.scrollHeight;});
+      return true;
     } catch(e) {
       setNotice('Не удалось отправить вложение: '+(e instanceof Error?e.message:String(e)));
+      return false;
     } finally {setBusy(false);setUploadProgress(null);}
   }
   async function beginRecording() {

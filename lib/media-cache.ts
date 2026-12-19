@@ -431,12 +431,12 @@ export async function prefetchChatAudio(url:string,user:string,declaredSize:numb
 type IO={
  lease:(user:string)=>number|null;
  cached:(user:string,bucket:string,path:string)=>Promise<string|null>;
- sign:(user:string,bucket:string,path:string)=>Promise<string|undefined>;
+ sign:(user:string,bucket:string,path:string)=>Promise<string|null|undefined>;
  now?:()=>number;
 };
 export function createSignedMediaCache(io:IO){
  const now=io.now||Date.now;
- const links=new Map<string,{url:string;expires:number;lease:number}>();
+ const links=new Map<string,{url:string|null;expires:number;lease:number}>();
  const pending=new Map<string,Promise<string|undefined>>();
  async function resolve(user:string,bucket:string,path:string,force=false):Promise<string|undefined>{
   const lease=io.lease(user);if(lease===null||!user||!path)return;
@@ -444,17 +444,19 @@ export function createSignedMediaCache(io:IO){
   // Local bytes are independent of token expiry; never sign merely to read them.
   if(!force){const local=await io.cached(user,bucket,path);if(!valid())return;if(local)return local;}
   const key=user+':'+bucket+'/'+path;
-  if(force)links.delete(key);
   const old=links.get(key);
-  if(!force&&old?.lease===lease&&old.expires>now()+60000)return old.url;
+  if(old?.lease===lease && old.url===null && old.expires>now())return;
+  if(!force&&old?.lease===lease&&old.expires>now()+60000)return old.url??undefined;
+  if(force)links.delete(key);
   const operationKey=key+':'+lease,existing=pending.get(operationKey);if(existing)return existing;
   const started=now();
   const task=(async()=>{
    const url=await io.sign(user,bucket,path);
-   if(!url||!valid()||started+3600000<=now()+60000)return;
-   links.set(key,{url,expires:started+3600000,lease});
+   if(url===undefined||!valid()||started+3600000<=now()+60000)return;
+   // null is a confirmed missing preview, never a transport or permission failure.
+   links.set(key,{url,expires:started+(url===null?30*60*1000:3600000),lease});
    if(links.size>1024)links.delete(links.keys().next().value!);
-   return url;
+   return url??undefined;
   })().finally(()=>{if(pending.get(operationKey)===task)pending.delete(operationKey);});
   pending.set(operationKey,task);return task;
  }
