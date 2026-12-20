@@ -1,0 +1,205 @@
+name: Connect PWA | Install chat date separators
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-chat-date-separators-main.yml]
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-chat-date-separators-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+jobs:
+  verify-and-install:
+    if: github.repository == 'Chimera1988/connect-messenger' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Apply exact reviewed patch
+        env:
+          CONNECT_PATCH: |2
+            diff --git a/app/liquid-glass.css b/app/liquid-glass.css
+            index d9b510cb5dd8e18b3cdae14b18e643f5d27247f9..631808bd2625d56cfd02c860511adf424e63b86c 100644
+            --- a/app/liquid-glass.css
+            +++ b/app/liquid-glass.css
+            @@ -213,11 +213,14 @@
+               background: linear-gradient(135deg, rgba(47, 62, 80, .95), rgba(27, 39, 54, .90));
+               box-shadow: inset 0 1px 0 rgba(255,255,255,.09);
+             }
+            -.connect-app .date-separator span {
+            -  background: rgba(34, 48, 63, .68);
+            -  border-color: var(--glass-stroke);
+            -  -webkit-backdrop-filter: blur(12px);
+            -  backdrop-filter: blur(12px);
+            +.connect-app .date-separator.connect-message-date span {
+            +  background: var(--panel);
+            +  border-color: var(--border);
+            +  color: var(--text);
+            +  font-size: 12px;
+            +  line-height: 1.2;
+            +  font-weight: 650;
+            +  box-shadow: 0 1px 5px #0003;
+             }
+             .connect-app .theme-buttons button,
+             .connect-app .compose-line input {
+            diff --git a/app/page.tsx b/app/page.tsx
+            index fa3d4ac2d73eed48bf964aba0d7efe31e0f3016e..2e4c34de5da0d8449761952f995cf9cb45b7a342 100644
+            --- a/app/page.tsx
+            +++ b/app/page.tsx
+            @@ -15,6 +15,7 @@ import {readChatWave, rememberChatWave, prewarmChatWave, getHotChatPoster, remem
+             import { prefetchCachedMedia, prefetchChatAudio, prefetchStickerWebp } from '../lib/media-cache'; // CONNECT_PWA_CHAT_SPEED_STICKER_VOICE_V1_20261115
+             import { readChatHistory, prewarmChatHistory, readOlderChatHistory, readNewerChatHistory, writeChatHistory, wipeChatHistory, dropCachedMessage, dropCachedMessageById, wipeUserHistory } from '../lib/chat-history-cache';
+             import {compareChatMessages,chatTimeKey} from '../lib/chat-order';
+            +import {messageDayDivider} from '../lib/message-day-divider';
+             import {claimQueuedVoice,playNextQueuedVoice,queuedVoiceAudio,registerQueuedVoice,releaseQueuedVoice,stopQueuedVoice} from '../lib/pwa-voice-queue';
+             import { makePhotoPreview, photoPreviewPath, supportsPhotoPreview } from '../lib/chat-thumbnails';
+             import { chatDeadline, missingPhotoThumbnail, takeUnknownChatStickers } from '../lib/chat-recovery';
+            @@ -3830,10 +3831,11 @@ const currentName = selected?.other?.display_name || 'Собеседник';
+                               const mine = m.sender_id === user.id;
+                               const reactionPills = !selectionMode && canReact(m) ? reactions.groups.get(m.id) : undefined;
+                               const replied = m.reply_to ? visibleMessages.find(x => x.id === m.reply_to) : undefined;
+            +                  const divider=messageDayDivider(m.created_at,visibleMessages[index-1]?.created_at,clock);
+                               return <div key={m.id} id={"msg-"+m.id} className="message-day-group">
+                                 {chatReadingEntry?.chatId === activeChat && chatReadingEntry.firstUnreadId === m.id
+                                   && <div className="connect-new-messages" role="separator"><span>Новые сообщения</span></div>}
+            -                    {(index===0 || dayKey(visibleMessages[index-1].created_at)!==dayKey(m.created_at)) && <div className="date-separator"><span>{dayLabel(m.created_at)}</span></div>}
+            +                    {divider&&<div className="date-separator connect-message-date" role="separator" aria-label={divider.label}><span><time dateTime={divider.day}>{divider.label}</time></span></div>}
+                                 <div className={'message-row ' + (mine ? 'outgoing' : 'incoming') + (selectedIds.includes(m.id)?' is-selected':'')}>
+                                 {selectionMode&&<input className="message-select-check" type="checkbox" aria-label="Выбрать сообщение" checked={selectedIds.includes(m.id)} onChange={()=>selectOne(m.id)}/>}
+                                 {swipe?.id === m.id && <span className="swipe-reply-icon"><Icon name="reply" size={22}/></span>}
+            diff --git a/lib/message-day-divider.ts b/lib/message-day-divider.ts
+            new file mode 100644
+            index 0000000000000000000000000000000000000000..56f8ad9e1b669bc260f267db888d6da3269c5052
+            --- /dev/null
+            +++ b/lib/message-day-divider.ts
+            @@ -0,0 +1,23 @@
+            +export type MessageDayDivider = { day: string; label: string };
+            +
+            +function localCalendarDay(date: Date): string {
+            +  const pad = (part: number) => String(part).padStart(2, '0');
+            +  return [String(date.getFullYear()).padStart(4, '0'), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
+            +}
+            +
+            +export function messageDayDivider(iso: string, previous: string | undefined, now: number): MessageDayDivider | null {
+            +  const date = new Date(iso);
+            +  if (!Number.isFinite(date.getTime())) return null;
+            +  const day = localCalendarDay(date);
+            +  if (previous && localCalendarDay(new Date(previous)) === day) return null;
+            +  const today = new Date(now);
+            +  const yesterday = new Date(today);
+            +  yesterday.setDate(yesterday.getDate() - 1);
+            +  const label = day === localCalendarDay(today) ? 'Сегодня' : day === localCalendarDay(yesterday) ? 'Вчера' :
+            +    date.toLocaleDateString('ru-RU', {
+            +      day: 'numeric',
+            +      month: 'long',
+            +      ...(date.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}),
+            +    });
+            +  return { day, label };
+            +}
+            diff --git a/package.json b/package.json
+            index 9e219166a6a08a0cfdf8500d4acc95b83f0216da..914a6ed3f02385c9a1cf58ed79af8e254b71b4fc 100644
+            --- a/package.json
+            +++ b/package.json
+            @@ -7,7 +7,7 @@
+                 "build": "next build",
+                 "start": "next start",
+                 "typecheck": "tsc --noEmit",
+            -    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node --test tests/pwa-voice-autoplay.test.cjs tests/pwa-client-info.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs && node --test tests/message-reactions.test.cjs tests/pwa-chat-recovery.test.cjs"
+            +    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node --test tests/pwa-voice-autoplay.test.cjs tests/pwa-client-info.test.cjs tests/message-day-divider.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs && node --test tests/message-reactions.test.cjs tests/pwa-chat-recovery.test.cjs"
+               },
+               "dependencies": {
+                 "@supabase/supabase-js": "2.57.0",
+            diff --git a/tests/message-day-divider.test.cjs b/tests/message-day-divider.test.cjs
+            new file mode 100644
+            index 0000000000000000000000000000000000000000..af755be6ca1d994f92fd776f869f37155a1ab783
+            --- /dev/null
+            +++ b/tests/message-day-divider.test.cjs
+            @@ -0,0 +1,40 @@
+            +const {test}=require('node:test');
+            +const assert=require('node:assert/strict');
+            +const fs=require('node:fs');
+            +const ts=require('typescript');
+            +const read=path=>fs.readFileSync(''+path,'utf8');
+            +const loaded={};
+            +const {outputText}=ts.transpileModule(read('lib/message-day-divider.ts'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}});
+            +new Function('exports',outputText)(loaded);
+            +const {messageDayDivider}=loaded;
+            +const zone=(t,tz)=>{const saved=process.env.TZ;process.env.TZ=tz;t.after(()=>{if(saved===undefined)delete process.env.TZ;else process.env.TZ=saved;});};
+            +
+            +test('first loaded message gets a date, local midnight splits even within the same UTC day, same-day prepend moves rather than duplicates it',t=>{
+            +  zone(t,'Europe/Moscow');
+            +  const now=Date.parse('2026-12-20T08:00:00Z');
+            +  const previous='2026-12-19T20:55:00Z',current='2026-12-19T21:05:00Z',earlier='2026-12-19T21:02:00Z';
+            +  assert.deepEqual(messageDayDivider(current,undefined,now),{day:'2026-12-20',label:'Сегодня'});
+            +  assert.deepEqual(messageDayDivider(current,previous,now),{day:'2026-12-20',label:'Сегодня'});
+            +  assert.deepEqual(messageDayDivider(previous,undefined,now),{day:'2026-12-19',label:'Вчера'});
+            +  assert.equal(messageDayDivider(current,earlier,now),null);
+            +  assert.equal(messageDayDivider('bad date',previous,now),null);
+            +});
+            +test('calendar yesterday survives a DST change; only past years need a year in the label',t=>{
+            +  zone(t,'America/Los_Angeles');
+            +  const now=Date.parse('2026-03-08T07:20:00-07:00');
+            +  assert.deepEqual(messageDayDivider('2026-03-07T07:30:00-08:00',undefined,now),{day:'2026-03-07',label:'Вчера'});
+            +  assert.match(messageDayDivider('2025-12-28T07:30:00-08:00',undefined,now).label,/2025/);
+            +  assert.doesNotMatch(messageDayDivider('2026-02-01T07:30:00-08:00',undefined,now).label,/2026/);
+            +});
+            +test('date is accessible and does not change keyed scroll anchors or unread markers',()=>{
+            +  const page=read('app/page.tsx');
+            +  const css=read('app/liquid-glass.css');
+            +  assert.match(page,/messageDayDivider\(m\.created_at,visibleMessages\[index-1\]\?\.created_at,clock\)/);
+            +  const start=page.indexOf('id={"msg-"+m.id} className="message-day-group"');
+            +  assert.ok(start>0);
+            +  const wrapper=page.slice(start,start+1000);
+            +  assert.match(wrapper,/Новые сообщения/);
+            +  assert.match(wrapper,/className="date-separator connect-message-date" role="separator" aria-label=\{divider.label\}/);
+            +  assert.match(wrapper,/<time dateTime=\{divider.day\}>\{divider.label\}<\/time>/);
+            +  assert.match(css,/\.date-separator\.connect-message-date span\s*\{[^}]*background: var\(--panel\);[^}]*color: var\(--text\)/);
+            +});
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "4231e4f502deead1c119d0b2faddcf059298da96"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/connect-pwa-chat-date-separators-main.yml"
+          patch="$RUNNER_TEMP/connect-chat-date-separators.patch"
+          printf '%s' "$CONNECT_PATCH" > "$patch"
+          echo "e4e11168197b1d8dbae520b81db3193c992ff88238909fb24d5e4efbb703cc5d  $patch" | sha256sum --check
+          git apply --check --index "$patch"
+          git apply --index "$patch"
+          git diff --cached --check
+          cat >"$RUNNER_TEMP/connect-date-touched" <<'FILES'
+          app/liquid-glass.css
+          app/page.tsx
+          lib/message-day-divider.ts
+          package.json
+          tests/message-day-divider.test.cjs
+          FILES
+          diff -u "$RUNNER_TEMP/connect-date-touched" <(git diff --cached --name-only)
+      - name: Verify the full chat UI without changing its delivery path
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx --no-install playwright-core install --with-deps chromium
+          export CHROMIUM_PATH="$(node -p "require('playwright-core').chromium.executablePath()")"
+          test -x "$CHROMIUM_PATH"
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Publish only verified source changes
+        run: |
+          set -euo pipefail
+          git diff --cached --check
+          diff -u "$RUNNER_TEMP/connect-date-touched" <(git diff --cached --name-only)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "feat(pwa): clarify chat day separators"
+          git push origin HEAD:refs/heads/main
