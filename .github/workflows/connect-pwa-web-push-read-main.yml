@@ -1,0 +1,309 @@
+name: Connect PWA | Skip already-read web push
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-web-push-read-main.yml]
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-web-push-read-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+jobs:
+  verify-and-install:
+    if: github.repository == 'Chimera1988/connect-messenger' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Apply exact reviewed patch
+        env:
+          CONNECT_PATCH: |2
+            diff --git a/app/api/push/message/route.ts b/app/api/push/message/route.ts
+            index 7c187bbe6a7d3e23a9f90ff4853cb3aad0cb23b0..9f1f0f159bab696b5992d36859d14df2ae6a911d 100644
+            --- a/app/api/push/message/route.ts
+            +++ b/app/api/push/message/route.ts
+            @@ -1,11 +1,18 @@
+             import { NextRequest, NextResponse } from 'next/server';
+             import { canReach } from '../../../../lib/server/visibility';
+            +import { chatDeadline } from '../../../../lib/chat-recovery';
+             import { createClient } from '@supabase/supabase-js';
+             import webpush from 'web-push';
+             import { getApps, initializeApp, cert } from 'firebase-admin/app';
+             import { getMessaging } from 'firebase-admin/messaging';
+             export const runtime = 'nodejs';
+            +
+            +const WEB_READ_GRACE_MS=1500;
+            +const WEB_READ_LOOKUP_MS=700;
+            +// The production webhook has a 5s HTTP timeout. Preserve time for delivery.
+            +const WEB_READ_DECISION_BUDGET_MS=2250;
+             export async function POST(req:NextRequest) {
+            +  const startedAt=Date.now();
+               const expected=process.env.PUSH_WEBHOOK_SECRET;
+               if (!expected || req.headers.get('x-connect-webhook-secret') !== expected) return NextResponse.json({error:'Forbidden'}, {status:403});
+               const body=await req.json().catch(()=>null);
+            @@ -28,37 +35,69 @@ export async function POST(req:NextRequest) {
+               // Avoid exposing private message text in server logs and push payload.
+               // Web Push may arrive without a timestamp in a legacy webhook row. The
+               // installed PWA still needs a dated, deduplicable event for its icon badge.
+            -  const createdAt=typeof record.created_at==='string'&&Number.isFinite(Date.parse(record.created_at))
+            -    ?record.created_at:new Date().toISOString();
+            +  const recordedAt=typeof record.created_at==='string'&&Number.isFinite(Date.parse(record.created_at))
+            +    ?record.created_at:null;
+            +  const createdAt=recordedAt??new Date().toISOString();
+               const payload=JSON.stringify({kind:'message',title,body:'Новое сообщение',conversationId:record.conversation_id,messageId:record.id,createdAt,userId:recipient});
+            -  let sent=0;
+            -  for (const device of devices) {
+            -    try {
+            -      if (device.platform==='web') {
+            -        if (!process.env.VAPID_PUBLIC_KEY||!process.env.VAPID_PRIVATE_KEY||!process.env.VAPID_SUBJECT||!device.subscription) continue;
+            -        webpush.setVapidDetails(process.env.VAPID_SUBJECT,process.env.VAPID_PUBLIC_KEY,process.env.VAPID_PRIVATE_KEY);
+            -        await webpush.sendNotification(device.subscription,payload);
+            -      } else {
+            -        const credentials=process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+            -        if (!credentials) continue;
+            -        if (!getApps().length) initializeApp({credential:cert(JSON.parse(credentials))});
+            -        // The Android application displays data-only messages itself through Notifee.
+            -        // High priority is necessary for timely delivery while a phone is idle / locked.
+            -        await getMessaging().send({
+            -          token:device.endpoint,
+            -          data:{kind:'message',title,body:'Новое сообщение',
+            -            conversationId:String(record.conversation_id),messageId:String(record.id),
+            -            createdAt:String(record.created_at||'')},
+            -          android:{priority:'high',ttl:86400000},
+            -        });
+            +
+            +  // Give an already open chat a chance to persist its normal read receipt.
+            +  // Don't discard a push in the worker: Safari requires visible Web Push.
+            +  // Use Postgres' timestamp precision, not a millisecond comparison in JS.
+            +  const web=devices.filter(d=>d.platform==='web'&&d.subscription);
+            +  async function sendWeb(){
+            +    if(!web.length||!process.env.VAPID_PUBLIC_KEY||!process.env.VAPID_PRIVATE_KEY||!process.env.VAPID_SUBJECT)return 0;
+            +    const remaining=()=>WEB_READ_DECISION_BUDGET_MS-(Date.now()-startedAt);
+            +    const grace=Math.min(WEB_READ_GRACE_MS,remaining()-WEB_READ_LOOKUP_MS);
+            +    if(recordedAt&&grace>0){
+            +      await new Promise<void>(resolve=>setTimeout(resolve,grace));
+            +      const lookupMs=Math.min(WEB_READ_LOOKUP_MS,remaining());
+            +      if(lookupMs>0)try{
+            +        const {data,error}=await chatDeadline(signal=>db.from('conversation_user_state')
+            +          .select('user_id').eq('conversation_id',record.conversation_id).eq('user_id',recipient)
+            +          .gte('last_read_at',recordedAt).abortSignal(signal).maybeSingle(),lookupMs);
+            +        if(!error&&data)return 0;
+            +      }catch{ /* No timely proof of reading: keep delivering the notification. */ }
+            +    }
+            +    return sendDevices(web);
+            +  }
+            +
+            +  async function sendDevices(targets:NonNullable<typeof devices>){
+            +    let delivered=0;
+            +    for(const device of targets){
+            +      try {
+            +        if (device.platform==='web') {
+            +          if (!process.env.VAPID_PUBLIC_KEY||!process.env.VAPID_PRIVATE_KEY||!process.env.VAPID_SUBJECT||!device.subscription) continue;
+            +          webpush.setVapidDetails(process.env.VAPID_SUBJECT,process.env.VAPID_PUBLIC_KEY,process.env.VAPID_PRIVATE_KEY);
+            +          await webpush.sendNotification(device.subscription,payload);
+            +        } else {
+            +          const credentials=process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+            +          if (!credentials) continue;
+            +          if (!getApps().length) initializeApp({credential:cert(JSON.parse(credentials))});
+            +          // The Android application displays data-only messages itself through Notifee.
+            +          // High priority is necessary for timely delivery while a phone is idle / locked.
+            +          await getMessaging().send({
+            +            token:device.endpoint,
+            +            data:{kind:'message',title,body:'Новое сообщение',
+            +              conversationId:String(record.conversation_id),messageId:String(record.id),
+            +              createdAt:String(record.created_at||'')},
+            +            android:{priority:'high',ttl:86400000},
+            +          });
+            +        }
+            +        delivered++;
+            +      } catch(e:unknown) {
+            +        const status=(e as {statusCode?:number,code?:string})?.statusCode;
+            +        const code=(e as {code?:string})?.code;
+            +        if (status===404||status===410||code==='messaging/registration-token-not-registered') await db.from('push_devices').delete().eq('id',device.id);
+            +        else console.error('Push delivery failed',device.platform, status||code||'unknown');
+                   }
+            -      sent++;
+            -    } catch(e:unknown) {
+            -      const status=(e as {statusCode?:number,code?:string})?.statusCode;
+            -      const code=(e as {code?:string})?.code;
+            -      if (status===404||status===410||code==='messaging/registration-token-not-registered') await db.from('push_devices').delete().eq('id',device.id);
+            -      else console.error('Push delivery failed',device.platform, status||code||'unknown');
+                 }
+            +    return delivered;
+               }
+            +  // The courtesy wait applies only to Web Push, never to FCM or calls.
+            +  const [androidSent,webSent]=await Promise.all([
+            +    sendDevices(devices.filter(d=>d.platform!=='web')),
+            +    sendWeb(),
+            +  ]);
+            +  const sent=androidSent+webSent;
+               return NextResponse.json({ok:true,sent});
+             }
+            diff --git a/package.json b/package.json
+            index 649bd6dadb6bb12125aaf1eceeed32ef4a983138..9122c81f986ac34cdafe4571e5807d113342ba76 100644
+            --- a/package.json
+            +++ b/package.json
+            @@ -7,7 +7,7 @@
+                 "build": "next build",
+                 "start": "next start",
+                 "typecheck": "tsc --noEmit",
+            -    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node --test tests/pwa-voice-autoplay.test.cjs tests/pwa-client-info.test.cjs tests/message-day-divider.test.cjs tests/call-inbox-poll.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs && node --test tests/message-reactions.test.cjs tests/pwa-chat-recovery.test.cjs"
+            +    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node tests/pwa-voice-waveform.test.cjs && node --test tests/pwa-voice-autoplay.test.cjs tests/pwa-client-info.test.cjs tests/message-day-divider.test.cjs tests/call-inbox-poll.test.cjs tests/web-message-push-read.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs && node --test tests/message-reactions.test.cjs tests/pwa-chat-recovery.test.cjs"
+               },
+               "dependencies": {
+                 "@supabase/supabase-js": "2.57.0",
+            diff --git a/tests/web-message-push-read.test.cjs b/tests/web-message-push-read.test.cjs
+            new file mode 100644
+            index 0000000000000000000000000000000000000000..6702b792af888ae31102f5208a25b80271c7bff4
+            --- /dev/null
+            +++ b/tests/web-message-push-read.test.cjs
+            @@ -0,0 +1,101 @@
+            +const assert=require('node:assert/strict');
+            +const fs=require('node:fs');
+            +const path=require('node:path');
+            +const vm=require('node:vm');
+            +const ts=require('typescript');
+            +const {test}=require('node:test');
+            +const root=path.join(__dirname,'..');
+            +const compile=file=>ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
+            +const route=compile('app/api/push/message/route.ts');
+            +const deadline=compile('lib/chat-recovery.ts');
+            +const created='2026-12-20T17:55:32.123456+00:00';
+            +const web={id:'w',platform:'web',endpoint:'https://example.invalid/push',subscription:{endpoint:'https://example.invalid/push'}};
+            +const android={id:'a',platform:'android',endpoint:'fake-device-token'};
+            +const turn=()=>new Promise(resolve=>setImmediate(resolve));
+            +
+            +function harness({recipients=[web,android],read=false,queryError=false,hang=false,createdAt=created,enabled=true,reachable=true,preflightMs=0}={}){
+            +  const sends=[];const lookups=[];const timers=new Map();let seq=0,aborted=false,now=0;
+            +  class Clock extends Date{static now(){return now;}}
+            +  const admin={from(table){
+            +    const ops=[];
+            +    return {
+            +      select(cols){ops.push(['select',cols]);return this;},
+            +      eq(...pair){ops.push(['eq',...pair]);return this;},
+            +      gte(...pair){ops.push(['gte',...pair]);return this;},
+            +      abortSignal(signal){signal.addEventListener('abort',()=>{aborted=true;},{once:true});return this;},
+            +      maybeSingle(){
+            +        if(table==='conversation_user_state'){
+            +          lookups.push(ops);
+            +          if(hang)return new Promise(()=>{});
+            +          return Promise.resolve({data:read?{user_id:'recipient'}:null,error:queryError?{message:'transient'}:null});
+            +        }
+            +        if(table==='conversations')return Promise.resolve({data:{user_a:'sender',user_b:'recipient'}});
+            +        if(table==='notification_preferences')return Promise.resolve({data:{enabled}});
+            +        if(table==='profiles')return Promise.resolve({data:{display_name:'Sender'}});
+            +        throw Error('unexpected '+table);
+            +      },
+            +      then(resolve,reject){
+            +        if(table==='push_devices'){now+=preflightMs;return Promise.resolve({data:recipients}).then(resolve,reject);}
+            +        return Promise.reject(Error('unexpected '+table)).then(resolve,reject);
+            +      },
+            +    };
+            +  }};
+            +  const box={exports:{},Date:Clock,DOMException,AbortController,JSON,Number,console,
+            +    process:{env:{PUSH_WEBHOOK_SECRET:'test-webhook',NEXT_PUBLIC_SUPABASE_URL:'https://fake.invalid',SUPABASE_SERVICE_ROLE_KEY:'fake-role',VAPID_PUBLIC_KEY:'fake',VAPID_PRIVATE_KEY:'fake',VAPID_SUBJECT:'mailto:fake@example.invalid',FIREBASE_SERVICE_ACCOUNT_JSON:'{}'}},
+            +    setTimeout(fn,ms){timers.set(++seq,{fn,ms});return seq;},clearTimeout(id){timers.delete(id);},
+            +  };
+            +  const ctx=vm.createContext(box);vm.runInContext(deadline,ctx);const deadlineLib=box.exports;
+            +  box.exports={};box.require=name=>{
+            +    if(name==='next/server')return {NextResponse:{json:v=>v}};
+            +    if(name==='../../../../lib/server/visibility')return {canReach:async()=>reachable};
+            +    if(name==='../../../../lib/chat-recovery')return deadlineLib;
+            +    if(name==='@supabase/supabase-js')return {createClient:()=>admin};
+            +    if(name==='web-push')return {setVapidDetails(){},sendNotification:async(_sub,payload)=>{sends.push(['web',JSON.parse(payload).kind]);}};
+            +    if(name==='firebase-admin/app')return {getApps:()=>[{}],initializeApp(){},cert:x=>x};
+            +    if(name==='firebase-admin/messaging')return {getMessaging:()=>({send:async x=>{sends.push(['android',x.data.kind,x.android.priority]);}})};
+            +    throw Error('unexpected import '+name);
+            +  };
+            +  vm.runInContext(route,ctx);
+            +  const post=()=>box.exports.POST({headers:{get:()=> 'test-webhook'},json:async()=>({type:'INSERT',table:'messages',record:{id:'message',conversation_id:'chat',sender_id:'sender',created_at:createdAt}})});
+            +  const fire=async ms=>{const x=[...timers].find(([,e])=>e.ms===ms);assert.ok(x,'timer '+ms);timers.delete(x[0]);now+=ms;x[1].fn();await turn();};
+            +  return {post,fire,sends,lookups,timers,aborted:()=>aborted};
+            +}
+            +
+            +test('read message skips web only; Android is delivered before the grace timer or lookup',async()=>{
+            +  const h=harness({read:true});const pending=h.post();await turn();
+            +  assert.deepEqual(h.sends,[['android','message','high']]);assert.equal(h.lookups.length,0);
+            +  await h.fire(1500);const result=await pending;
+            +  assert.equal(result.sent,1);assert.deepEqual(h.sends,[['android','message','high']]);
+            +  assert.deepEqual(h.lookups,[[
+            +    ['select','user_id'],['eq','conversation_id','chat'],['eq','user_id','recipient'],['gte','last_read_at',created],
+            +  ]]);
+            +});
+            +test('unread and a transient receipt lookup error still send the normal web notification',async()=>{
+            +  for(const opts of [{},{queryError:true,read:true}]){
+            +    const h=harness({...opts,recipients:[web]});const p=h.post();await turn();
+            +    assert.equal(h.sends.length,0);await h.fire(1500);assert.equal((await p).sent,1);
+            +    assert.deepEqual(h.sends,[['web','message']]);
+            +  }
+            +});
+            +test('a hung receipt query times out, is aborted and fails open',async()=>{
+            +  const h=harness({hang:true,recipients:[web]});const p=h.post();await turn();
+            +  await h.fire(1500);assert.equal(h.lookups.length,1);await h.fire(700);
+            +  assert.equal((await p).sent,1);assert.equal(h.aborted(),true);assert.deepEqual(h.sends,[['web','message']]);
+            +});
+            +test('no extra query for Android-only, invalid message timestamp, opt-out or blocked sender',async()=>{
+            +  for(const [opts,sent] of [[{recipients:[android]},1],[{createdAt:'not-a-date'},2],[{enabled:false},0],[{reachable:false},0]]){
+            +    const h=harness(opts);const p=h.post();await turn();
+            +    assert.equal(h.timers.size,0);assert.equal(h.lookups.length,0);assert.equal((await p).sent??0,sent);
+            +  }
+            +});
+            +test('multiple subscriptions use one recipient/chat check before normal fan-out',async()=>{
+            +  const h=harness({recipients:[web,{...web,id:'second'}]});const p=h.post();await turn();
+            +  await h.fire(1500);assert.equal((await p).sent,2);assert.equal(h.lookups.length,1);
+            +});
+            +
+            +test('slow existing server checks leave time for delivery before the webhook budget',async()=>{
+            +  const h=harness({preflightMs:1800,recipients:[web]});const p=h.post();await turn();
+            +  assert.equal((await p).sent,1);
+            +  assert.equal(h.timers.size,0);assert.equal(h.lookups.length,0);
+            +  assert.deepEqual(h.sends,[['web','message']]);
+            +});
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "739173c80b40362c43d84a2366a6993ad4e4f4ba"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/connect-pwa-web-push-read-main.yml"
+          patch="$RUNNER_TEMP/connect-pwa-web-message-push.patch"
+          printf '%s' "$CONNECT_PATCH" > "$patch"
+          echo "c1e1d8995932f0a89106e515bebec94338e81faa9de79d06e22ebf7e41948b7c  $patch" | sha256sum --check
+          git apply --check --index "$patch"
+          git apply --index "$patch"
+          git diff --cached --check
+          cat >"$RUNNER_TEMP/connect-web-push-touched" <<'FILES'
+          app/api/push/message/route.ts
+          package.json
+          tests/web-message-push-read.test.cjs
+          FILES
+          diff -u "$RUNNER_TEMP/connect-web-push-touched" <(git diff --cached --name-only)
+      - name: Verify the full PWA and web push delivery scenarios
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx --no-install playwright-core install --with-deps chromium
+          export CHROMIUM_PATH="$(node -p "require('playwright-core').chromium.executablePath()")"
+          test -x "$CHROMIUM_PATH"
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Commit reviewed PWA change and remove the one-time installer
+        run: |
+          set -euo pipefail
+          diff -u "$RUNNER_TEMP/connect-web-push-touched" <(git diff --cached --name-only)
+          git rm -- '.github/workflows/connect-pwa-web-push-read-main.yml'
+          diff -u <(printf '%s\n' '.github/workflows/connect-pwa-web-push-read-main.yml'; cat "$RUNNER_TEMP/connect-web-push-touched") <(git diff --cached --name-only)
+          git diff --cached --check
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix(push): skip web alerts for read messages"
+          git push origin HEAD:refs/heads/main
