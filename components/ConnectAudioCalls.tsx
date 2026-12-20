@@ -5,6 +5,8 @@ import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import ConnectCallAvatar, { loadCallAvatarUrls } from './ConnectCallAvatar';
 import ConnectInterfaceIcon from './ConnectInterfaceIcon';
 import { traceCall } from '../lib/call-diagnostics';
+import { chatDeadline } from '../lib/chat-recovery';
+import { CALL_POLL_FAST_MS, createIncomingCallPoll } from '../lib/incoming-call-poll';
 import {callOutputSupported,listedCallOutputs,chooseCallOutput,type ConnectCallOutput} from '../lib/connect-call-output'; // CONNECT_PWA_CALL_OUTPUT_UI_20261114
 
 type Status = 'ringing' | 'active' | 'ended' | 'declined' | 'missed' | 'busy' | 'failed';
@@ -589,20 +591,40 @@ export default function ConnectAudioCalls({ client, userId, conversationId, peer
 
   useEffect(() => {
     if (!client || !userId) { cleanup(); return; }
-    let active = true;
+    let active = true,fastUntil=0;
+    const gate=createIncomingCallPoll();
+    const browser=!window.ConnectAndroid&&!window.ConnectNative;
+    const lifetime=new AbortController();
+    const realtime=client.realtime;
+    const priorHeartbeat=browser?realtime.heartbeatCallback:undefined;
+    const heartbeat: Parameters<typeof realtime.onHeartbeat>[0]=status=>{
+      if(active)gate.heartbeat(status,Date.now());
+      priorHeartbeat?.(status);
+    };
+    if(browser)realtime.onHeartbeat(heartbeat);
     missedCheckedRef.current = false;
     const inbox = client.channel(`connect-calls-inbox-${userId}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'connect_calls', filter: `callee_id=eq.${userId}` },
-        payload => { if (active) { presentIncoming(payload.new as CallRow); void refreshIncoming(); } })
+        payload => { if (active) { presentIncoming(payload.new as CallRow); void refreshIncoming(browser); } })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'connect_calls', filter: `caller_id=eq.${userId}` },
         payload => { if (active) void onUpdatedCall(payload.new as CallRow); })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'connect_calls', filter: `callee_id=eq.${userId}` },
         payload => { if (active) void onUpdatedCall(payload.new as CallRow); })
-      .subscribe(status => { if (status === 'SUBSCRIBED') void refreshIncoming(); });
+      .subscribe(status => {
+        if(!active)return;
+        gate.channel(status,Date.now());
+        if(status==='SUBSCRIBED')void refreshIncoming(browser);
+        else if(browser&&document.visibilityState==='visible')void refreshIncoming();
+      });
 
-    async function refreshIncoming() {
-      if (!active || !client || !userId || syncingRef.current) return;
-      syncingRef.current = true;
+    async function refreshIncoming(urgent=false) {
+      if(!active||!client||!userId||(browser&&navigator.onLine===false&&!urgent))return;
+      if(browser){
+        if(!gate.begin(Date.now(),urgent))return;
+      }else{
+        if(syncingRef.current)return;
+        syncingRef.current=true;
+      }
       try {
         const existing = callRef.current;
         if (existing) {
@@ -610,17 +632,19 @@ export default function ConnectAudioCalls({ client, userId, conversationId, peer
             .eq('id', existing.id).maybeSingle();
           if (active && data) await onUpdatedCall(data as CallRow);
         } else {
-          const { data } = await client.from('connect_calls').select('*')
+          const ringing=client.from('connect_calls').select('*')
             .eq('callee_id', userId).eq('status', 'ringing')
             .gte('created_at', new Date(Date.now() - 59000).toISOString())
-            .order('created_at', { ascending: false }).limit(1).maybeSingle();
+            .order('created_at', { ascending: false }).limit(1);
+          const {data,error}=await (browser?chatDeadline(signal=>ringing.abortSignal(signal).maybeSingle(),8000,lifetime.signal):ringing.maybeSingle());
           if (active && data) presentIncoming(data as CallRow);
-          if (active && !data && !callRef.current && !missedCheckedRef.current) {
+          if (active && (!browser||!error) && !data && !callRef.current && !missedCheckedRef.current) {
             missedCheckedRef.current = true;
-            const { data: lastMissed } = await client.from('connect_calls')
+            const missed=client.from('connect_calls')
               .select('id').eq('callee_id', userId).eq('status', 'missed')
               .gte('created_at', new Date(Date.now() - 86400000).toISOString())
-              .order('created_at', { ascending: false }).limit(1).maybeSingle();
+              .order('created_at', { ascending: false }).limit(1);
+            const {data:lastMissed}=await (browser?chatDeadline(signal=>missed.abortSignal(signal).maybeSingle(),8000,lifetime.signal):missed.maybeSingle());
             if (active && lastMissed?.id) {
               const key = 'connect-last-missed-audio-call:' + userId;
               try {
@@ -634,27 +658,53 @@ export default function ConnectAudioCalls({ client, userId, conversationId, peer
         }
         if (active && callRef.current && pcRef.current) {await flushLocalIce();await pullIce();}
       } catch { /* Realtime or the next poll will retry transient errors. */ }
-      finally { syncingRef.current = false; }
+      finally {
+        if(browser){
+          const queued=gate.finish();
+          if(active&&queued)void refreshIncoming(true);
+        }else syncingRef.current=false;
+      }
     }
-    function visible() { if (document.visibilityState === 'visible') void refreshIncoming(); }
+    const invalidate=()=>gate.invalidate();
+    const visible=()=>{if(document.visibilityState==='visible')void refreshIncoming();};
+    const wake=()=>{invalidate();visible();};
+    const online=()=>{invalidate();if(document.visibilityState==='visible')void refreshIncoming(true);};
     function fromPush(event: MessageEvent) {
-      if (event.data?.type === 'CONNECT_INCOMING_CALL') void refreshIncoming();
+      if(event.data?.type==='CONNECT_INCOMING_CALL'){
+        if(browser)fastUntil=Date.now()+12000;
+        void refreshIncoming(browser);
+      }
     }
-    // WebKit can suspend the websocket while the PWA is backgrounded, and
-    // a Realtime event can be missed when resuming. Re-fetch while visible.
-    const poll = setInterval(visible, 2400);
-    document.addEventListener('visibilitychange', visible);
-    window.addEventListener('focus', visible);
-    window.addEventListener('pageshow', visible);
-    navigator.serviceWorker?.addEventListener('message', fromPush);
+    // An open WebSocket is not proof of working call events, especially after
+    // WebKit suspends the PWA. Keep a bounded REST fallback and recheck on wake.
+    const poll=setInterval(()=>{
+      if(document.visibilityState!=='visible')return;
+      const now=Date.now();
+      if(browser&&(navigator.onLine===false||(now>=fastUntil&&!gate.due(now,realtime.isConnected()&&inbox.state==='joined',Boolean(callRef.current||outgoingPendingRef.current)))))return;
+      void refreshIncoming();
+    },CALL_POLL_FAST_MS);
+    document.addEventListener('visibilitychange',wake);
+    window.addEventListener('focus',visible);
+    window.addEventListener('pageshow',wake);
+    if(browser){
+      window.addEventListener('online',online);
+      window.addEventListener('offline',invalidate);
+    }
+    navigator.serviceWorker?.addEventListener('message',fromPush);
     void refreshIncoming();
     return () => {
-      active = false;
+      active=false;
+      lifetime.abort();
       clearInterval(poll);
-      document.removeEventListener('visibilitychange', visible);
-      window.removeEventListener('focus', visible);
-      window.removeEventListener('pageshow', visible);
-      navigator.serviceWorker?.removeEventListener('message', fromPush);
+      document.removeEventListener('visibilitychange',wake);
+      window.removeEventListener('focus',visible);
+      window.removeEventListener('pageshow',wake);
+      if(browser){
+        window.removeEventListener('online',online);
+        window.removeEventListener('offline',invalidate);
+        if(priorHeartbeat&&realtime.heartbeatCallback===heartbeat)realtime.onHeartbeat(priorHeartbeat);
+      }
+      navigator.serviceWorker?.removeEventListener('message',fromPush);
       void client.removeChannel(inbox);
       cleanup();
     };
