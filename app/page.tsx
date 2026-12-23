@@ -1650,6 +1650,7 @@ export default function Home() {
       verifiedSessionRef.current = true;
       setConnectionStatus('online');
       setUser(session.user); setAuthGate('verified'); setLoading(false);
+      setAdmin(result.admin===true);
       if (invited || passwordRecoveryPending.current) setSetup(true);
       passwordRecoveryPending.current=false;
     } catch (error) {
@@ -1810,7 +1811,6 @@ export default function Home() {
       if(customStickerOwner.current===owner)setStickerCatalogRefreshing(false);
     });
   },[activeChat,user?.id,stickerCatalogReady,stickerCatalogRefreshing,messages,customStickers,loadCustomStickers]);
-  useEffect(()=>{if(user)void authenticatedRequest('/api/admin/invite').then(r=>setAdmin(Boolean(r.admin))).catch(()=>setAdmin(false));else setAdmin(false)},[user?.id]);
   async function createCustomPack(){
     if(!supabase||!user||!packName.trim()||busy)return;
     setBusy(true);
