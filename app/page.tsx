@@ -23,6 +23,7 @@ import { localDiagnostics, requestOperation, traceDiagnostic } from '../lib/chat
 import { connectOptimizeMedia } from '../lib/connect-media-optimizer'; // CONNECT_PWA_SAFE_MEDIA_OPTIMIZATION_V1_20261115
 import { prepareStickerFile } from '../lib/sticker-webp'; // CONNECT_PWA_STICKER_WEBP_EDITOR_20261115
 import { convertStickerWebpOnServer } from '../lib/sticker-webp-transport'; // CONNECT_PWA_STICKER_BINARY_TRANSPORT_FIX4_20261115
+import {createConversationStateSync,projectConversationActivity,type ConversationStateRow} from '../lib/conversation-state-sync';
 import { composerActivity, visiblePeerActivity, activityTtl } from '../lib/chat-activity'; // CONNECT_PWA_CHAT_ACTIVITY_STATUS_V1_20261115
 import ConnectNotificationSettings from '../components/ConnectNotificationSettings';
 import ConnectPushGuardian from '../components/ConnectPushGuardian'; // CONNECT_PWA_PUSH_GUARDIAN_20261114
@@ -1286,8 +1287,10 @@ export default function Home() {
   const activitySupported=useRef(false),activityLast=useRef({chat:'',kind:'',at:0});
   const activityWriteQueue=useRef<Promise<void>>(Promise.resolve());
   useEffect(()=>{let live=true;activitySupported.current=false;if(supabase&&user)void supabase.rpc('connect_unified_capabilities').then(({data})=>{if(live)activitySupported.current=data?.activity===1;});return()=>{live=false;};},[user?.id]);
-  useEffect(()=>{if(!peerActivity)return;const timer=setTimeout(()=>setPeerActivity(null),Math.max(0,peerActivity.until-Date.now()));return()=>clearTimeout(timer);},[peerActivity]);
-  const [peerStates, setPeerStates] = useState<Record<string,{delivered:string|null;read:string|null}>>({});
+  const conversationStateRowsRef=useRef<{owner:string;rows:ConversationStateRow[]}>({owner:'',rows:[]});
+  const [conversationStateRows,setConversationStateRows]=useState<{owner:string;rows:ConversationStateRow[]}>({owner:'',rows:[]});
+  const peerStates=useMemo(()=>Object.fromEntries((conversationStateRows.owner===user?.id?conversationStateRows.rows:[])
+    .filter(row=>row.user_id!==user?.id).map(row=>[row.conversation_id,{delivered:row.last_delivered_at,read:row.last_read_at}])),[conversationStateRows,user?.id]);
   const [presence, setPresence] = useState<Record<string,{last_seen_at:string|null;online_until:string|null}>>({});
   const [clock, setClock] = useState(Date.now());
   const [draft, setDraft] = useState('');
@@ -2141,6 +2144,70 @@ export default function Home() {
     document.addEventListener('visibilitychange',hidden);
     return()=>{clearInterval(pulse);document.removeEventListener('visibilitychange',hidden);void updateActivity(activeChat,null);};
   },[activeChat,videoNoteRecording,stickerPicker,filePickerOpen,updateActivity]);
+  // One private, account-scoped state feed. REST snapshots cover gaps and reconcile
+  // deletions/visibility changes without subscribing to RLS-sensitive DELETE events.
+  useEffect(()=>{
+    if(!supabase||!user)return;
+    const client=supabase,owner=user.id;
+    conversationStateRowsRef.current={owner,rows:[]};
+    const sync=createConversationStateSync({
+      visible:()=>activePreviewUser.current===owner&&document.visibilityState==='visible'&&navigator.onLine!==false,
+      connected:()=>client.realtime.isConnected(),
+      load:signal=>chatDeadline(requestSignal=>client.from('conversation_user_state').select('*').abortSignal(requestSignal),15000,signal),
+      subscribe:(event,status)=>{
+        const topic='connect-state:'+owner;
+        // SDK may return the same channel after an unsuccessful unsubscribe.
+        // Retire that transport before appending any new handlers to its topic.
+        const stale=client.getChannels().find(ch=>ch.topic==='realtime:'+topic);
+        if(stale){void client.removeChannel(stale).catch(()=>{});throw new Error('state subscription closing');}
+        const channel=client.channel(topic,{config:{private:true}})
+          .on('broadcast',{event:'state'},({payload})=>event(payload)).subscribe(status);
+        return ()=>client.removeChannel(channel);
+      },
+      onRows:rows=>{
+        if(activePreviewUser.current!==owner)return;
+        const snapshot={owner,rows};conversationStateRowsRef.current=snapshot;setConversationStateRows(snapshot);
+        // Another device may already have read a chat. Update the local read floor
+        // immediately, but never clear a newer unread message or notification.
+        const cleared:Record<string,string>={};
+        const inbox=pwaInboxSummary.current;
+        for(const row of rows){
+          const at=row.last_read_at,id=row.conversation_id;
+          if(row.user_id!==owner||!at||(readCache.current[id]&&chatTimeKey(readCache.current[id])>=chatTimeKey(at)))continue;
+          readCache.current[id]=at;
+          if(inbox?.owner===owner&&inbox.lastIncoming[id]&&chatTimeKey(inbox.lastIncoming[id])<=chatTimeKey(at)){
+            cleared[id]=at;window.ConnectAndroid?.dismissConversationNotifications(id,at);
+          }
+        }
+        if(Object.keys(cleared).length)setUnread(previous=>{
+          const next={...previous};for(const id of Object.keys(cleared))next[id]=0;return next;
+        });
+      },
+    });
+    void sync.tick();
+    const interval=window.setInterval(()=>void sync.tick(),1000);
+    const onLifecycle=()=>sync.resume();
+    document.addEventListener('visibilitychange',onLifecycle);
+    window.addEventListener('online',onLifecycle);window.addEventListener('offline',onLifecycle);
+    return ()=>{
+      sync.dispose();window.clearInterval(interval);
+      document.removeEventListener('visibilitychange',onLifecycle);
+      window.removeEventListener('online',onLifecycle);window.removeEventListener('offline',onLifecycle);
+      if(conversationStateRowsRef.current.owner===owner)conversationStateRowsRef.current={owner:'',rows:[]};
+    };
+  },[user?.id]);
+  // Expiry is local: no REST poll is needed to clear an abandoned typing/recording
+  // lease, and opening another chat projects its already cached state immediately.
+  useEffect(()=>{
+    let timer:number|undefined;
+    const update=()=>{
+      const rows=conversationStateRows.owner===user?.id?conversationStateRows.rows:[];
+      const view=projectConversationActivity(rows,user?.id||'',activeChat,Date.now());
+      setPeerActivity(view.activity);setTyping(view.typing);setPeerRecording(view.recording);
+      if(view.nextExpiry!==null)timer=window.setTimeout(update,Math.min(60000,Math.max(1,view.nextExpiry-Date.now())));
+    };
+    update();return ()=>{if(timer!==undefined)window.clearTimeout(timer);};
+  },[conversationStateRows,user?.id,activeChat]);
   // Inbox polls are a fallback for other conversations; the open chat already uses Realtime.
   useEffect(() => {
     if (!supabase || !user) return;
@@ -2169,15 +2236,14 @@ export default function Home() {
         const {data,error}=await legacy();
         return {summary:null,rows:(data||[]) as Message[],error};
       };
-      const [inboxResult, statesResult] = await Promise.all([loadInbox(),supabase.from('conversation_user_state').select('*')]);
+      const inboxResult=await loadInbox();
       if (!alive) return;
-      if (inboxResult.error || statesResult.error) throw new Error(inboxResult.error?.message || statesResult.error?.message || 'Ошибка обновления');
+      if (inboxResult.error) throw new Error(inboxResult.error?.message || 'Ошибка обновления');
       failures=0;
       const {hiddenMessages:hidden,clearedChats:cleared}=visibilityFilter.current;
       const recent=(inboxResult.summary?.flatMap(row=>row.preview?[row.preview]:[])??inboxResult.rows??[]).filter(m=>!m.deleted_at && !hidden.includes(m.id) && (!cleared[m.conversation_id] || m.created_at>cleared[m.conversation_id]));
       recentMessagesRef.current=recent;
-      const states = statesResult.data || [];
-      setPeerStates(Object.fromEntries(states.filter(st=>st.user_id!==user.id).map(st=>[st.conversation_id,{delivered:st.last_delivered_at,read:st.last_read_at}])));
+      const states=conversationStateRowsRef.current.owner===user.id?conversationStateRowsRef.current.rows:[];
       const dir=directoryRequest.current;
       if(native||((dir.owner!==user.id||!dir.pending)&&Date.now()>=Math.max(nextPresenceAt,dir.presenceAt+20000))){
         nextPresenceAt=Date.now()+20000;
@@ -2191,8 +2257,8 @@ export default function Home() {
       }
       const newest: Record<string, Message> = {}; const counts: Record<string, number> = {};
       const serverRead: Record<string, string> = {};
-      for (const row of states) if (row.user_id === user.id) serverRead[row.conversation_id] = row.last_read_at;
-      for (const [id, at] of Object.entries(serverRead)) if (!readCache.current[id] || readCache.current[id] < at) readCache.current[id] = at;
+      for (const row of states) if (row.user_id === user.id&&row.last_read_at) serverRead[row.conversation_id] = row.last_read_at;
+      for (const [id, at] of Object.entries(serverRead)) if (!readCache.current[id] || chatTimeKey(readCache.current[id])<chatTimeKey(at)) readCache.current[id] = at;
       // Clear notifications for chats read on another device, on the next visible sync.
       const newestIncoming: Record<string, string> = {};
       if(inboxResult.summary){
@@ -2206,11 +2272,6 @@ export default function Home() {
       for (const [id, at] of Object.entries(serverRead))
         if (at && newestIncoming[id] && newestIncoming[id] <= at)
           window.ConnectAndroid?.dismissConversationNotifications(id,at);
-      const current = activeChatRef.current;
-      const action=states.find(st=>st.conversation_id===current&&st.user_id!==user.id&&st.activity_kind&&Date.parse(st.activity_until)>Date.now());
-      setPeerActivity(action?{chat:current||"",kind:action.activity_kind,until:Date.parse(action.activity_until)}:null);
-      setTyping(Boolean(current && states.some(st => st.conversation_id === current && st.user_id !== user.id && st.typing_until && new Date(st.typing_until).getTime() > Date.now())));
-      setPeerRecording(Boolean(current && states.some(st => st.conversation_id === current && st.user_id !== user.id && st.recording_until && new Date(st.recording_until).getTime() > Date.now())));
       for (const m of recent) {
         if (!newest[m.conversation_id]) newest[m.conversation_id] = m;
         if (!inboxResult.summary && m.sender_id !== user.id && m.created_at > (readCache.current[m.conversation_id] || '')) counts[m.conversation_id] = (counts[m.conversation_id] || 0) + 1;
