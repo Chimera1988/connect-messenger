@@ -1020,14 +1020,97 @@ jobs:
                const token='x.'+Buffer.from(JSON.stringify({sub:id,session_id:id})).toString('base64url')+'.y';
                const response=await exports.GET(new Request('https://example.test/api/auth/verify',{headers:{authorization:'Bearer '+token}}));const body=await response.json();
                assert.equal(response.status,c.status||200);if(c.status)assert.equal('admin' in body,false);else{assert.equal(body.admin,c.admin);assert.equal(checks,1)}
+            diff --git a/tests/call-rtc.integration.cjs b/tests/call-rtc.integration.cjs
+            --- a/tests/call-rtc.integration.cjs
+            +++ b/tests/call-rtc.integration.cjs
+            @@ -16,7 +16,7 @@
+             function later(fn){queueMicrotask(()=>void fn());}
+             function endpoint(userId,frequency){
+              const facts={frames:0,nonzero:0,connected:0},context={console:{info(){},warn(){}},Date,Error,Promise,Set,Map,AbortController,
+            -  setTimeout,clearTimeout,traceCall(){},userId,phase:'idle',shownName:'Test',
+            +  crypto:require('node:crypto').webcrypto,TextEncoder,setTimeout,clearTimeout,traceCall(){},userId,phase:'idle',shownName:'Test',
+               RING_TIMEOUT_MS:50000,uuidPattern:/^[a-f0-9-]{36}$/i,isLive:s=>s==='ringing'||s==='active',friendlyError:e=>e.message,
+               window:{},navigator:{userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)',audioSession:{type:'auto'},mediaDevices:{async getUserMedia(){
+                if(denyMicrophone===userId){denyMicrophone=false;throw Error('test permission denied');}
+            @@ -34,7 +34,7 @@
+               remoteAudioRef:{current:{srcObject:null,pause(){},play:()=>Promise.resolve()}},
+               setPhase(value){context.phase=value;},setShown(){},setShownName(){},setShownPeerId(){},setShownAvatarUrl(){},setSpeakerOn(){},setAudioRouteOpen(){},setAudioRouteBusy(){},setAudioRouteName(){},setAudioRouteDevices(){},setElapsed(){},setMuted(){},setToast(){},setError(){},
+              };
+            - for(const name of ['call','pc','stream','iceChannel','ringTimeout','transportTimeout','submittedAnswer'])context[name+'Ref']={current:null};
+            + for(const name of ['call','pc','stream','iceChannel','ringTimeout','transportTimeout','submittedAnswer','locallyClosedIncoming'])context[name+'Ref']={current:null};
+              for(const name of ['localIce','remoteIce'])context[name+'Ref']={current:[]};
+              for(const name of ['answerPending','outgoingPending','entered','iceSyncing','iceSending'])context[name+'Ref']={current:false};
+              context.knownIceRef={current:new Set()};context.generationRef={current:0};context.remoteIceCursorRef={current:0};
+            @@ -53,6 +53,9 @@
+                if(name==='connect_answer_audio_call'){
+                 if(!row||row.status!=='ringing')return{error:{message:'Call unavailable or already answered'}};
+                 row={...row,status:'active',answer:copy(args.p_answer),answered_at:new Date().toISOString()};
+            +   }else if(name==='connect_finish_owned_audio_call'){
+            +    if(row.callee_id===userId&&(row.status==='ringing'||args.p_answer_sha256!==require('node:crypto').createHash('sha256').update(row.answer?.sdp||'').digest('hex')))return {data:copy(row)};
+            +    row={...row,status:args.p_reason==='failed'?'failed':'ended',ended_at:new Date().toISOString()};
+                }else if(name==='connect_finish_audio_call'){
+                 if(['decline','busy'].includes(args.p_reason)&&row.status==='active')return{data:copy(row)};
+                 row={...row,status:args.p_reason==='decline'?'declined':'ended',ended_at:new Date().toISOString()};
+            @@ -69,7 +72,7 @@
+               assert.equal(typeof context[setter],'function','RTC test harness missing cleanup setter: '+setter);
+             }
+             vm.createContext(context);
+            - for(const name of ['configureCallAudioSession','sendIce','flushLocalIce','flushRemoteIce','receiveIce','pullIce','watchIce','cleanup','finish','connectionDeadline','createPeer','onUpdatedCall','presentIncoming','startOutgoing','acceptIncoming']){
+            + for(const name of ['configureCallAudioSession','sendIce','flushLocalIce','flushRemoteIce','receiveIce','pullIce','watchIce','cleanup','sendFinishFor','finish','connectionDeadline','createPeer','onUpdatedCall','presentIncoming','startOutgoing','acceptIncoming']){
+               assert.ok(functions.has(name),name);vm.runInContext(ts.transpileModule(functions.get(name),{compilerOptions:{target:99}}).outputText,context);
+              }
+              context.facts=facts;all.push(context);return context;
+            @@ -92,7 +95,9 @@
+              assert.equal(row.status,'active');assert.equal(left.phase,'active');assert.equal(right.phase,'active');assert.equal(shadow.phase,'idle');
+              for(const sink of sinks)sink.stop();sinks.clear();
+              await right.finish('hangup');await until(()=>left.phase==='idle'&&right.phase==='idle','both ends release');assert.equal(left.navigator.audioSession.type,'auto');assert.equal(right.navigator.audioSession.type,'auto');
+            - denyMicrophone=ids[1];await begin();await until(()=>left.phase==='idle'&&right.phase==='idle','permission failure release');
+            + denyMicrophone=ids[1];await begin();await until(()=>right.phase==='idle','local permission failure release');
+            + assert.equal(row.status,'ringing');assert.equal(left.phase,'ringing');
+            + await left.finish('hangup');await until(()=>left.phase==='idle'&&right.phase==='idle','caller cancels remaining ringing');
+              const oldFrames=[left.facts.nonzero,right.facts.nonzero];await begin();
+              await until(()=>left.facts.nonzero>oldFrames[0]+10&&right.facts.nonzero>oldFrames[1]+10,'next call without restart');
+              for(const sink of sinks)sink.stop();sinks.clear();await left.finish('hangup');await until(()=>right.phase==='idle','caller hangup');
+            diff --git a/tests/pwa-settings-icons.test.cjs b/tests/pwa-settings-icons.test.cjs
+            --- a/tests/pwa-settings-icons.test.cjs
+            +++ b/tests/pwa-settings-icons.test.cjs
+            @@ -54,16 +54,16 @@
+               } finally {await browser.close();}
+             });
+             
+            -test('PWA settings rows have nine distinct outline icons, including a smile for stickers', () => {
+            +test('PWA settings rows have ten distinct outline icons, including a smile for stickers', () => {
+               const page = read('app/page.tsx');
+               const menu = page.slice(page.indexOf('className="settings-group settings-menu"'),page.indexOf('className="logout-button"'));
+               const defaults = [...menu.matchAll(/id:'(\w+)'(?: as SettingsPage)?,icon:'(\w+)'/g)];
+               const overrideSource = page.match(/const PWA_SETTINGS_ICON_OVERRIDES[^=]*=\s*\{([\s\S]*?)\};/)?.[1]??'';
+               const overrides = Object.fromEntries([...overrideSource.matchAll(/(\w+):\s*'(\w+)'/g)].map(([,id,icon])=>[id,icon]));
+               const icons = Object.fromEntries(defaults.map(([,id,icon])=>[id,overrides[id]??icon]));
+            -  assert.equal(Object.keys(icons).length,9);
+            -  assert.equal(icons.stickers,'smile');
+            -  assert.equal(new Set(Object.values(icons)).size,9);
+            +  assert.equal(Object.keys(icons).length,10);
+            +  assert.equal(icons.stickers,'smile');assert.equal(icons.devices,'devices');
+            +  assert.equal(new Set(Object.values(icons)).size,10);
+               assert.ok(menu.includes('PWA_SETTINGS_ICON_OVERRIDES[item.id]'),'settings render the PWA icon choices');
+               const ts = require('typescript');
+               const React = require('react');
+            @@ -72,6 +72,6 @@
+               const js = ts.transpileModule(iconSource,{compilerOptions:{jsx:ts.JsxEmit.React}}).outputText;
+               const Icon = Function('React',js+'\nreturn Icon;')(React);
+               const vectors = Object.values(icons).map(name=>renderToStaticMarkup(React.createElement(Icon,{name})));
+            -  assert.equal(new Set(vectors).size,9);
+            +  assert.equal(new Set(vectors).size,10);
+               assert.ok(vectors.every(svg=>svg.includes('stroke-linecap="round"') && /<(path|circle|rect|ellipse)\b/.test(svg)));
+             });
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "6c9cb43c627645de40c79a714e107afe8bcf4ca2"
+          test "$(git rev-parse HEAD^)" = "53e366ec51f63eb1e1dd9b0668792489d8e7ac7e"
           test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/connect-pwa-account-devices-main.yml"
           patch="$RUNNER_TEMP/connect-account-devices.patch"
           printf '%s' "$CONNECT_PATCH" > "$patch"
-          echo "edc7ab7c80c7d70658d8e44cd9b38fa153b02714fe9a4e85de5fc8cf783a0de6  $patch" | sha256sum --check
+          echo "917d4fb087660ab63a3bd489a26b0f52681fa0b3249f59c65091bbf7e4383e05  $patch" | sha256sum --check
           git apply --check --index "$patch"
           git apply --index "$patch"
           git diff --cached --check
@@ -1048,10 +1131,12 @@ jobs:
           tests/account-devices.test.cjs
           tests/call-device-ownership.test.cjs
           tests/call-inbox-poll.test.cjs
+          tests/call-rtc.integration.cjs
           tests/connect-call-multi-device-safety.test.cjs
           tests/fixtures/connect-call-rpcs-baseline.sql
           tests/invitation-demand.test.cjs
           tests/pwa-seamless-session.test.cjs
+          tests/pwa-settings-icons.test.cjs
           FILES
           diff -u "$RUNNER_TEMP/touched" <(git diff --cached --name-only)
       - name: Verify the full application
