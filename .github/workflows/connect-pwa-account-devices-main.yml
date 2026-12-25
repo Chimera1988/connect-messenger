@@ -1,0 +1,1056 @@
+name: Connect PWA | Account devices and sessions
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-account-devices-main.yml]
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: connect-pwa-account-devices
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+jobs:
+  verify-and-install:
+    if: github.repository == 'Chimera1988/connect-messenger' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Apply exact reviewed patch
+        env:
+          CONNECT_PATCH: |2
+            diff --git a/app/api/account/devices/route.ts b/app/api/account/devices/route.ts
+            new file mode 100644
+            --- /dev/null
+            +++ b/app/api/account/devices/route.ts
+            @@ -0,0 +1,40 @@
+            +import {adminClient} from '../../../../lib/server/admin';
+            +import {sessionIdFromAuthenticatedToken,sessionUuid,safeDeviceRow} from '../../../../lib/server/connect-device-info';
+            +export const runtime='nodejs';
+            +export const dynamic='force-dynamic';
+            +const json=(body:object,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
+            +type AuthResult={response:Response}|{client:ReturnType<typeof adminClient>;userId:string;sessionId:string};
+            +async function authorize(request:Request):Promise<AuthResult>{
+            +  const token=/^Bearer ([^\s]+)$/.exec(request.headers.get('authorization')||'')?.[1];
+            +  if(!token||token.length>8192)return {response:json({error:'Требуется вход'},401)} as const;
+            +  const client=adminClient();
+            +  const {data:{user},error}=await client.auth.getUser(token);
+            +  if(error||!user)return {response:json({error:'Сессия недействительна'},error&&(!error.status||error.status>=500)?503:401)} as const;
+            +  const sessionId=sessionIdFromAuthenticatedToken(token,user.id);
+            +  if(!sessionId)return {response:json({error:'Сессия недействительна'},401)} as const;
+            +  const {data:profile,error:profileError}=await client.from('profiles').select('is_blocked').eq('id',user.id).maybeSingle();
+            +  if(profileError)return {response:json({error:'Ошибка проверки доступа'},503)} as const;
+            +  if(!profile||profile.is_blocked)return {response:json({error:'Доступ закрыт'},403)} as const;
+            +  return {client,userId:user.id,sessionId} as const;
+            +}
+            +export async function GET(request:Request){
+            +  try{
+            +    const auth=await authorize(request);if('response' in auth)return auth.response;
+            +    const {data,error}=await auth.client.rpc('connect_account_sessions',{p_user_id:auth.userId,p_session_id:auth.sessionId});
+            +    if(error)return json({error:'Не удалось загрузить сеансы'},503);
+            +    if(data===null)return json({error:'Сессия завершена'},401);
+            +    if(!Array.isArray(data))return json({error:'Не удалось загрузить сеансы'},503);
+            +    return json({devices:data.map(safeDeviceRow).filter(Boolean)});
+            +  }catch{return json({error:'Не удалось загрузить сеансы'},503);}
+            +}
+            +export async function DELETE(request:Request){
+            +  try{
+            +    const auth=await authorize(request);if('response' in auth)return auth.response;
+            +    const body=await request.json().catch(()=>null);
+            +    if(typeof body?.id!=='string'||!sessionUuid.test(body.id)||body.id===auth.sessionId)return json({error:'Выберите другой сеанс'},400);
+            +    const {data,error}=await auth.client.rpc('connect_account_revoke_session',{p_user_id:auth.userId,p_session_id:auth.sessionId,p_target_session_id:body.id});
+            +    if(error)return json({error:'Не удалось завершить сеанс'},503);
+            +    if(data!==true)return json({error:'Сеанс уже завершён или недоступен'},409);
+            +    return json({ok:true});
+            +  }catch{return json({error:'Не удалось завершить сеанс'},503);}
+            +}
+            diff --git a/app/api/auth/verify/route.ts b/app/api/auth/verify/route.ts
+            --- a/app/api/auth/verify/route.ts
+            +++ b/app/api/auth/verify/route.ts
+            @@ -1,23 +1,11 @@
+             import {adminClient} from '../../../../lib/server/admin';
+            +import {sessionIdFromAuthenticatedToken,deviceReport} from '../../../../lib/server/connect-device-info';
+             
+             export const runtime='nodejs';
+             export const dynamic='force-dynamic';
+             
+             const noStore={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'};
+             const json=(body:object,status=200)=>Response.json(body,{status,headers:noStore});
+            -const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+            -
+            -// Decode only *after* Supabase Auth has validated the signature of this exact JWT.
+            -function sessionIdFromAuthenticatedToken(token:string,userId:string):string|null {
+            -  try{
+            -    const parts=token.split('.');
+            -    if(parts.length!==3)return null;
+            -    const payload=JSON.parse(Buffer.from(parts[1],'base64url').toString('utf8'));
+            -    return payload?.sub===userId && typeof payload.session_id==='string' && uuid.test(payload.session_id)
+            -      ? payload.session_id : null;
+            -  }catch{return null;}
+            -}
+            -
+             export async function GET(request:Request):Promise<Response>{
+               const auth=/^Bearer ([^\s]+)$/.exec(request.headers.get('authorization')||'');
+               if(!auth||auth[1].length>8192)return json({ok:false,error:'Требуется авторизация'},401);
+            @@ -35,7 +23,8 @@
+                 const {data:profile,error:profileError}=await client.from('profiles').select('is_blocked').eq('id',user.id).maybeSingle();
+                 if(profileError)return json({ok:false,error:'Ошибка проверки доступа'},503);
+                 if(!profile||profile.is_blocked)return json({ok:false,error:'Доступ закрыт'},403);
+            -    const {data:valid,error}=await client.rpc('connect_auth_session_active',{
+            +    const report=deviceReport(request.headers.get('x-connect-client-info'),request.headers.get('user-agent'));
+            +    const {data:valid,error}=report?await client.rpc('connect_account_session_report',{p_user_id:user.id,p_session_id:id,...report}):await client.rpc('connect_auth_session_active',{
+                   p_user_id:user.id,p_session_id:id,
+                 });
+                 if(error){
+            diff --git a/app/api/push/diagnostics/route.ts b/app/api/push/diagnostics/route.ts
+            --- a/app/api/push/diagnostics/route.ts
+            +++ b/app/api/push/diagnostics/route.ts
+            @@ -1,6 +1,7 @@
+             import {NextRequest,NextResponse} from 'next/server';
+             import {createClient} from '@supabase/supabase-js';
+             import webpush from 'web-push';
+            +import {sessionIdFromAuthenticatedToken} from '../../../../lib/server/connect-device-info';
+             
+             export const runtime='nodejs';
+             const noStore={'Cache-Control':'no-store'};
+            @@ -18,17 +19,19 @@
+               const auth=createClient(url,pub,{auth:{persistSession:false,autoRefreshToken:false}});
+               const {data:{user},error:authError}=await auth.auth.getUser(token);
+               if(authError||!user)return response({error:'Недействительная сессия'},401);
+            +  const sessionId=sessionIdFromAuthenticatedToken(token,user.id);
+            +  if(!sessionId)return response({error:'Недействительная сессия'},401);
+               const body=await req.json().catch(()=>null) as Payload|null;
+               const action=body?.action,endpoint=body?.endpoint;
+               if(!['status','test'].includes(String(action))||typeof endpoint!=='string'||endpoint.length<32||endpoint.length>4096||!endpoint.startsWith('https://'))
+                 return response({error:'Неверный запрос'},400);
+               const db=createClient(url,secret,{auth:{persistSession:false,autoRefreshToken:false}});
+               const [{data:device,error:deviceError},{data:preferences,error:prefError}]=await Promise.all([
+            -    db.from('push_devices').select('id,subscription').eq('user_id',user.id).eq('platform','web').eq('endpoint',endpoint).maybeSingle(),
+            +    db.from('push_devices').select('id,subscription,session_id').eq('user_id',user.id).eq('platform','web').eq('endpoint',endpoint).maybeSingle(),
+                 db.from('notification_preferences').select('enabled').eq('user_id',user.id).maybeSingle(),
+               ]);
+               if(deviceError||prefError)return response({error:'Не удалось проверить регистрацию'},503);
+            -  const registered=Boolean(device?.subscription),enabled=preferences?.enabled!==false;
+            +  const registered=Boolean(device?.subscription&&device.session_id===sessionId),enabled=preferences?.enabled!==false;
+               if(action==='status')return response({registered,enabled});
+               if(!registered)return response({error:'Устройство не зарегистрировано. Подключи уведомления.'},409);
+               if(!enabled)return response({error:'Уведомления отключены. Подключи их снова.'},409);
+            diff --git a/app/api/push/register/route.ts b/app/api/push/register/route.ts
+            --- a/app/api/push/register/route.ts
+            +++ b/app/api/push/register/route.ts
+            @@ -1,5 +1,6 @@
+             import { NextRequest, NextResponse } from 'next/server';
+             import { createClient } from '@supabase/supabase-js';
+            +import {sessionIdFromAuthenticatedToken} from '../../../../lib/server/connect-device-info';
+             export const runtime = 'nodejs';
+             export async function POST(req: NextRequest) {
+               const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+            @@ -11,14 +12,17 @@
+               const auth = createClient(url,publishable,{auth:{persistSession:false}});
+               const {data:{user},error} = await auth.auth.getUser(token);
+               if (error || !user) return NextResponse.json({error:'Unauthorized'}, {status:401});
+            +  const sessionId=sessionIdFromAuthenticatedToken(token,user.id);
+            +  if(!sessionId)return NextResponse.json({error:'Unauthorized'}, {status:401});
+               const body = await req.json().catch(()=>null);
+               if (!body || !['web','android'].includes(body.platform) || typeof body.endpoint !== 'string' || body.endpoint.length > 4096) return NextResponse.json({error:'Invalid payload'}, {status:400});
+               if (body.platform === 'web') {
+                 if (!body.subscription || body.subscription.endpoint !== body.endpoint || !body.subscription.keys?.p256dh || !body.subscription.keys?.auth || !body.endpoint.startsWith('https://')) return NextResponse.json({error:'Invalid web subscription'}, {status:400});
+               } else if (body.endpoint.length < 32 || body.endpoint.length > 4096) return NextResponse.json({error:'Invalid FCM token'}, {status:400});
+               const db = createClient(url,secret,{auth:{persistSession:false}});
+            -  const {error:dbError} = await db.from('push_devices').upsert({user_id:user.id,platform:body.platform,endpoint:body.endpoint,subscription:body.platform==='web'?body.subscription:null,updated_at:new Date().toISOString()},{onConflict:'user_id,endpoint'});
+            +  const {data:registered,error:dbError} = await db.rpc('connect_account_register_push',{p_user_id:user.id,p_session_id:sessionId,p_platform:body.platform,p_endpoint:body.endpoint,p_subscription:body.platform==='web'?body.subscription:null});
+               if (dbError) return NextResponse.json({error:'Could not save device'}, {status:500});
+            +  if(registered!==true)return NextResponse.json({error:'Session ended'},{status:401});
+               return NextResponse.json({ok:true});
+             }
+             export async function DELETE(req: NextRequest) {
+            @@ -28,9 +32,11 @@
+               const auth=createClient(url,pub,{auth:{persistSession:false}});
+               const {data:{user}}=await auth.auth.getUser(token);
+               if (!user) return NextResponse.json({error:'Unauthorized'}, {status:401});
+            +  const sessionId=sessionIdFromAuthenticatedToken(token,user.id);
+            +  if(!sessionId)return NextResponse.json({error:'Unauthorized'}, {status:401});
+               const body=await req.json().catch(()=>null);
+               if (typeof body?.endpoint !== 'string') return NextResponse.json({error:'Invalid endpoint'}, {status:400});
+               const db=createClient(url,secret,{auth:{persistSession:false}});
+            -  const {error}=await db.from('push_devices').delete().eq('user_id',user.id).eq('endpoint',body.endpoint);
+            +  const {error}=await db.from('push_devices').delete().eq('user_id',user.id).eq('endpoint',body.endpoint).or('session_id.is.null,session_id.eq.'+sessionId);
+               return NextResponse.json({ok:!error},{status:error?500:200});
+             }
+            diff --git a/app/page.tsx b/app/page.tsx
+            --- a/app/page.tsx
+            +++ b/app/page.tsx
+            @@ -41,7 +41,8 @@
+             
+             import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+             import { createClient, type User } from '@supabase/supabase-js';
+            -import { pwaSupabaseRequestInit } from '../lib/pwa-supabase-client-info';
+            +import { pwaSupabaseRequestInit,pwaClientInfo } from '../lib/pwa-supabase-client-info';
+            +import DeviceSettings from '../components/DeviceSettings';
+             import * as tus from 'tus-js-client';
+             import type { FormEvent, TouchEvent, KeyboardEvent as ReactKeyboardEvent, CSSProperties } from 'react';
+             
+            @@ -131,7 +132,7 @@
+             // CONNECT_PWA_INSTANT_CACHE_V3_20261111
+             
+             type Tab = 'chats' | 'contacts' | 'settings';
+            -type SettingsPage = 'home' | 'appearance' | 'notifications' | 'stickers' | 'members' | 'usage' | 'data' | 'privacy' | 'about' | 'diagnostics';
+            +type SettingsPage = 'devices' | 'home' | 'appearance' | 'notifications' | 'stickers' | 'members' | 'usage' | 'data' | 'privacy' | 'about' | 'diagnostics';
+             type VisualScene = 'waves' | 'aurora' | 'moon' | 'sunset' | 'lagoon' | 'nebula' | 'minimal';
+             const VISUAL_SCENES: ReadonlyArray<{ id: VisualScene; title: string; description: string }> = [
+               { id: 'waves', title: 'Волны', description: 'Текущая тема' },
+            @@ -161,7 +162,7 @@
+             
+             type ChatReadingEntry = { chatId: string; readAt: string; firstUnreadId: string | null; anchorId: string | null };
+             type Gesture = { id: string; x: number; y: number; dx: number; dy: number; timer: number | null; opened: boolean };
+            -type IconName = 'chats' | 'contacts' | 'settings' | 'smile' | 'back' | 'search' | 'write' | 'send' | 'reply' |
+            +type IconName = 'devices' | 'chats' | 'contacts' | 'settings' | 'smile' | 'back' | 'search' | 'write' | 'send' | 'reply' |
+               'edit' | 'copy' | 'trash' | 'close' | 'check' | 'moon' | 'sun' | 'logout' | 'shield' | 'info' | 'chevron' | 'arrow' | 'message' | 'camera' | 'user' | 'plus' | 'mic' | 'stop' | 'file' | 'play' | 'dots' | 'forward' | 'bell' | 'database' | 'archive' | 'pulse';
+             
+             const PWA_SETTINGS_ICON_OVERRIDES: Partial<Record<SettingsPage, IconName>> = {
+            @@ -190,6 +191,7 @@
+                 sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></>,
+                 logout: <><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"/><path d="M13 8l4 4-4 4m4-4H9"/></>,
+                 shield: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 11 2 2 4-4"/></>,
+            +    devices: <><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></>,
+                 info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></>,
+                 bell: <><path d="M18 9a6 6 0 0 0-12 0c0 5-1.6 6.6-2.5 8h17C19.6 15.6 18 14 18 9Z"/><path d="M10 20a2 2 0 0 0 4 0"/></>,
+                 database: <><ellipse cx="12" cy="5.6" rx="8" ry="3.1"/><path d="M4 5.6v12.8c0 1.7 3.6 3.1 8 3.1s8-1.4 8-3.1V5.6M4 12c0 1.7 3.6 3.1 8 3.1s8-1.4 8-3.1"/></>,
+            @@ -1625,7 +1627,7 @@
+                   timer=setTimeout(()=>controller?.abort(),12000);
+                   const response = await fetch('/api/auth/verify', {
+                     method:'GET',credentials:'same-origin',cache:'no-store',
+            -        headers:{Authorization:`Bearer ${session.access_token}`},signal:controller.signal,
+            +        headers:{Authorization:`Bearer ${session.access_token}`,'X-Connect-Client-Info':pwaClientInfo},signal:controller.signal,
+                   }).catch((error:unknown)=>{serverUnavailable=true;throw error;});
+                   if (sequence !== authSequence.current) return;
+                   if (response.status === 401 || response.status === 403) {
+            @@ -3940,12 +3942,12 @@
+                             </div>
+                           </>}
+                           {tab === 'settings' && <>
+            -                <header className="simple-header">{settingsPage!=='home' && <button type="button" className="icon-btn" onClick={()=>setSettingsPage('home')} aria-label="Назад"><Icon name="back" size={24}/></button>}<h1>{({home:'Настройки',appearance:'Оформление',notifications:'Уведомления',stickers:'Стикеры',members:'Участники',usage:'Хранилище и трафик',data:'Данные',privacy:'Приватность',about:'О приложении',diagnostics:'Диагностика'} as Record<SettingsPage,string>)[settingsPage]}</h1></header>
+            +                <header className="simple-header">{settingsPage!=='home' && <button type="button" className="icon-btn" onClick={()=>setSettingsPage('home')} aria-label="Назад"><Icon name="back" size={24}/></button>}<h1>{({home:'Настройки',appearance:'Оформление',notifications:'Уведомления',stickers:'Стикеры',members:'Участники',usage:'Хранилище и трафик',data:'Данные',privacy:'Приватность',devices:'Устройства',about:'О приложении',diagnostics:'Диагностика'} as Record<SettingsPage,string>)[settingsPage]}</h1></header>
+                             <div className="scroll-content settings-content">
+                               {settingsPage==='home' && <>
+                                 <button type="button" className="settings-profile" onClick={()=>showProfile(user.id)}><Avatar size="lg" name={ownProfile?.display_name||'Мой профиль'} id={user.id} url={avatarUrls[user.id]}/><div><strong>{ownProfile?.display_name||'Мой профиль'}</strong><span>{ownProfile?.bio||user.email}</span></div><Icon name="chevron" size={19}/></button>
+                                 <div className="settings-group settings-menu">
+            -                      {([{id:'appearance',icon:'sun',title:'Оформление',subtitle:'Тема, цвет и фон чатов'},{id:'stickers',icon:'message',title:'Стикеры',subtitle:'Наборы и избранное'},...(admin?[{id:'members' as SettingsPage,icon:'contacts' as IconName,title:'Управление участниками',subtitle:'Приглашения в Connect'},{id:'usage' as SettingsPage,icon:'file' as IconName,title:'Хранилище и трафик',subtitle:'Статистика Supabase'}]:[]),{id:'notifications',icon:'info',title:'Уведомления',subtitle:'Звуки и push-уведомления'},{id:'data',icon:'file',title:'Данные и хранилище',subtitle:'Экспорт и очистка'},{id:'privacy',icon:'shield',title:'Приватность',subtitle:'Безопасность переписок'},...(!isNativeMediaRuntime()?[{id:'diagnostics',icon:'pulse',title:'Диагностика',subtitle:'Журнал сбоев соединения'}]:[]),{id:'about',icon:'info',title:'О приложении',subtitle:'Версия и разработчики'}] as {id:SettingsPage;icon:IconName;title:string;subtitle:string}[]).map((item,i,items)=><div key={item.id} className={settingsMenuSegmentClasses(items,i)}>{i>0&&<div className="setting-divider"/>}<button type="button" className="settings-menu-row" onClick={()=>setSettingsPage(item.id)}><span className="setting-icon"><Icon name={isNativeMediaRuntime() ? item.icon : (PWA_SETTINGS_ICON_OVERRIDES[item.id] ?? item.icon)} size={19}/></span><span><strong>{item.title}</strong><small>{item.subtitle}</small></span><Icon name="chevron" size={19}/></button></div>)}
+            +                      {([{id:'appearance',icon:'sun',title:'Оформление',subtitle:'Тема, цвет и фон чатов'},{id:'stickers',icon:'message',title:'Стикеры',subtitle:'Наборы и избранное'},...(admin?[{id:'members' as SettingsPage,icon:'contacts' as IconName,title:'Управление участниками',subtitle:'Приглашения в Connect'},{id:'usage' as SettingsPage,icon:'file' as IconName,title:'Хранилище и трафик',subtitle:'Статистика Supabase'}]:[]),{id:'notifications',icon:'info',title:'Уведомления',subtitle:'Звуки и push-уведомления'},{id:'data',icon:'file',title:'Данные и хранилище',subtitle:'Экспорт и очистка'},{id:'privacy',icon:'shield',title:'Приватность',subtitle:'Безопасность переписок'},{id:'devices',icon:'devices',title:'Устройства',subtitle:'Активные сеансы Connect'},...(!isNativeMediaRuntime()?[{id:'diagnostics',icon:'pulse',title:'Диагностика',subtitle:'Журнал сбоев соединения'}]:[]),{id:'about',icon:'info',title:'О приложении',subtitle:'Версия и разработчики'}] as {id:SettingsPage;icon:IconName;title:string;subtitle:string}[]).map((item,i,items)=><div key={item.id} className={settingsMenuSegmentClasses(items,i)}>{i>0&&<div className="setting-divider"/>}<button type="button" className="settings-menu-row" onClick={()=>setSettingsPage(item.id)}><span className="setting-icon"><Icon name={isNativeMediaRuntime() ? item.icon : (PWA_SETTINGS_ICON_OVERRIDES[item.id] ?? item.icon)} size={19}/></span><span><strong>{item.title}</strong><small>{item.subtitle}</small></span><Icon name="chevron" size={19}/></button></div>)}
+                                 </div><button type="button" className="logout-button" onClick={()=>void logout()}><Icon name="logout" size={20}/> Выйти из аккаунта</button>
+                               </>}
+                               {settingsPage==='appearance' && <>
+            @@ -4018,6 +4020,7 @@
+                               {settingsPage==='usage' && admin && <ConnectAdminUsage supabase={supabase!} userId={user.id}/>}
+                               {settingsPage==='members' && admin && <div className="settings-group data-settings"><strong>Приглашения</strong><p className="settings-hint">Создавайте одноразовые коды для новых участников. Код действует 24 часа.</p><button type="button" className="settings-action" onClick={()=>window.dispatchEvent(new Event('connect:open-invitations'))}>Коды приглашений</button><button type="button" className="settings-action" onClick={()=>window.dispatchEvent(new Event('connect:open-hidden-invitations'))}>Коды для скрытых</button><div style={{marginTop:20}}><ConnectHiddenMembers request={authenticatedRequest} onChanged={()=>void loadDirectory()}/></div></div>}
+                               {settingsPage==='data' && <><CacheSettings userId={user.id}/><div className="settings-group data-settings"><strong>Локальные данные</strong><p className="settings-hint">Сбросит тему, цвет, фон и настройки стикеров на этом устройстве. Переписки, файлы и голосовые на сервере останутся.</p><button type="button" className="settings-action secondary" onClick={clearLocalPreferences}>Очистить локальные настройки</button></div><div className="settings-group data-settings"><strong>Экспорт переписки</strong><p className="settings-hint">Экспорт всех доступных переписок в JSON (до 50 000 сообщений). Файлы вложений в архив не входят.</p><button type="button" className="settings-action" disabled={busy||conversations.length===0} onClick={()=>void exportChats()}>Экспортировать переписки</button></div></>}
+            +                  {settingsPage==='devices' && <DeviceSettings key={user.id} userId={user.id} getSession={()=>supabase!.auth.getSession()}/>}
+                               {settingsPage==='privacy' && <><div className="settings-group data-settings"><strong>Личные переписки</strong><p className="settings-hint">Сообщения доступны участникам диалога в рамках настроенных правил доступа. Это не означает сквозное шифрование.</p></div><div className="settings-group data-settings"><strong>Удаление аккаунта</strong><p className="settings-hint">Учётная запись и личные данные будут удалены. Отправленные сообщения останутся у собеседников от имени «Удалённый пользователь».</p><button type="button" className="settings-action secondary" disabled={busy} onClick={()=>void deleteMyAccount()}>Удалить аккаунт навсегда</button></div></>}
+                               {settingsPage==='diagnostics' && !isNativeMediaRuntime() && <DiagnosticsSettings/>}
+                               {settingsPage==='about' && <div className="settings-group data-settings"><strong>Connect Messenger</strong><p>Версия 3.0</p><p><strong>Разработчики: Алина и Кирилл</strong></p><p className="settings-hint">Мессенджер для личного общения.</p></div>}
+            diff --git a/components/DeviceSettings.tsx b/components/DeviceSettings.tsx
+            new file mode 100644
+            --- /dev/null
+            +++ b/components/DeviceSettings.tsx
+            @@ -0,0 +1,62 @@
+            +'use client';
+            +import {useCallback,useLayoutEffect,useRef,useState} from 'react';
+            +type Device={id:string;platform:'pwa'|'android'|'unknown';model:string|null;appVersion:string|null;build:string|null;ota:string|null;lastSeen:string;createdAt:string;current:boolean};
+            +type SessionResult={data:{session:{user:{id:string};access_token:string}|null}};
+            +export default function DeviceSettings({userId,getSession}:{userId:string;getSession:()=>Promise<SessionResult>}){
+            + const [devices,setDevices]=useState<Device[]|null>(null);
+            + const [selected,setSelected]=useState<Device|null>(null);
+            + const [busy,setBusy]=useState(false);
+            + const [feedback,setFeedback]=useState('');
+            + const active=useRef<AbortController|null>(null);
+            + const getSessionRef=useRef(getSession);
+            + useLayoutEffect(()=>{getSessionRef.current=getSession;},[getSession]);
+            + const update=useCallback(async(device?:Device)=>{
+            +  if(active.current||device?.current)return;
+            +  const controller=new AbortController();
+            +  active.current=controller;
+            +  const {signal}=controller;
+            +  const timer=setTimeout(()=>{if(active.current!==controller)return;active.current=null;controller.abort();setBusy(false);setFeedback('Сервер не ответил. Обновите список.');},15000);
+            +  setBusy(true);setFeedback('');
+            +  let removed=false;
+            +  try{
+            +   const {data:{session}}=await getSessionRef.current();
+            +   if(signal.aborted)return;
+            +   if(!session?.access_token||session.user.id!==userId){setDevices(null);setSelected(null);setFeedback('Сеанс изменился. Откройте настройки заново.');return;}
+            +   const headers={Authorization:`Bearer ${session.access_token}`};
+            +   const init:RequestInit={signal,headers,cache:'no-store',credentials:'same-origin'};
+            +   if(device){
+            +    const response=await fetch('/api/account/devices',{...init,method:'DELETE',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({id:device.id})});
+            +    if(signal.aborted)return;
+            +    if(!response.ok||!(await response.json()).ok)throw new Error('device-revoke');
+            +    if(signal.aborted)return;
+            +    removed=true;setSelected(null);setDevices(rows=>rows?.filter(row=>row.id!==device.id)??null);
+            +   }
+            +   const response=await fetch('/api/account/devices',init);
+            +   if(response.status===401||response.status===403){if(!signal.aborted){setDevices(null);setSelected(null);setFeedback('Сеанс изменился. Откройте настройки заново.');}return;}
+            +   if(!response.ok)throw new Error('device-list');
+            +   const {devices:rows}=await response.json();
+            +   if(!Array.isArray(rows))throw new Error('device-list');
+            +   if(!signal.aborted){setDevices([...rows].sort((a,b)=>Number(b.current)-Number(a.current)));if(removed)setFeedback('Сеанс завершён.');}
+            +  }catch{if(active.current===controller)setFeedback(removed?'Сеанс завершён, но обновить список не удалось.':device?'Не удалось завершить сеанс.':'Не удалось загрузить список.');}
+            +  finally{clearTimeout(timer);if(active.current===controller){active.current=null;setBusy(false);}}
+            + },[userId]);
+            + useLayoutEffect(()=>{void update();return ()=>{const request=active.current;active.current=null;request?.abort();};},[update]);
+            + const label=(d:Device)=>[d.platform==='pwa'?'Веб-приложение':d.platform==='android'?'Android':'Неизвестный клиент',d.model&&(d.model!=='Android'||d.platform!=='android')?d.model:null].filter(Boolean).join(' · ');
+            + const seen=(value:string)=>{const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'неизвестно';};
+            + return <>
+            + <div className="settings-group data-settings" aria-busy={busy}>
+            +  <strong>Активные сеансы</strong>
+            +  <p className="settings-hint">Здесь показаны сеансы аккаунта, а не статус онлайн. Версия появится после открытия обновлённого Connect.</p>
+            +  <button type="button" className="settings-action secondary" disabled={busy||!!selected} onClick={()=>void update()}>Обновить</button>
+            +  {busy&&!devices&&<p role="status" className="settings-hint">Загрузка…</p>}
+            +  {devices?.length===0&&<p className="settings-hint">Нет сохранённых сеансов.</p>}
+            +  {feedback&&<p role="status" className="settings-hint">{feedback}</p>}
+            + </div>
+            + {devices?.map(d=><div key={d.id} className="settings-group data-settings">
+            +   <strong>{label(d)}</strong>{d.current&&<span> · Это устройство</span>}
+            +   <p className="settings-hint" style={{overflowWrap:'anywhere'}}>Версия: {d.appVersion??'неизвестно'}{d.build?` · сборка ${d.build.slice(0,8)}`:''}{d.ota?` · OTA ${d.ota==='embedded'?'встроенное':d.ota}`:''}<br/>Последняя активность: {seen(d.lastSeen)}<br/>Вход: {seen(d.createdAt)}</p>
+            +   {!d.current&&<button type="button" className="settings-action secondary" disabled={busy||!!selected} onClick={()=>setSelected(d)}>Завершить сеанс</button>}
+            +   {selected&&selected.id===d.id&&<div><p>Завершить этот сеанс? Переписки и остальные сеансы сохранятся. На старых устройствах для восстановления уведомлений может понадобиться открыть Connect.</p><button type="button" className="settings-action secondary" disabled={busy} onClick={()=>setSelected(null)}>Отмена</button><button type="button" className="settings-action" disabled={busy} onClick={()=>void update(selected)}>Подтвердить</button></div>}
+            + </div>)}
+            + </>;
+            +}
+            diff --git a/lib/pwa-supabase-client-info.ts b/lib/pwa-supabase-client-info.ts
+            --- a/lib/pwa-supabase-client-info.ts
+            +++ b/lib/pwa-supabase-client-info.ts
+            @@ -3,7 +3,8 @@
+             const revision=process.env.NEXT_PUBLIC_CONNECT_PWA_BUILD||'';
+             const release=/^[0-9]{1,6}(?:\.[0-9]{1,6}){2}(?:[-+][0-9A-Za-z.-]{1,24})?$/.test(version)?version:'unknown';
+             const build=/^[a-f0-9]{7,40}$/i.test(revision)?revision.toLowerCase():'unknown';
+            -const suffix=' connect-pwa/'+release+' build/'+build;
+            +export const pwaClientInfo='connect-pwa/'+release+' build/'+build;
+            +const suffix=' '+pwaClientInfo;
+             
+             export function pwaSupabaseRequestInit(input:RequestInfo|URL,init:RequestInit|undefined,base:string):RequestInit|undefined{
+               if(typeof window==='undefined'||window.ConnectAndroid||window.ConnectNative||!base)return init;
+            diff --git a/lib/server/connect-device-info.ts b/lib/server/connect-device-info.ts
+            new file mode 100644
+            --- /dev/null
+            +++ b/lib/server/connect-device-info.ts
+            @@ -0,0 +1,43 @@
+            +export const sessionUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+            +// Only call after Auth validates the exact token and user.
+            +export function sessionIdFromAuthenticatedToken(token:string,userId:string):string|null{
+            +  try {
+            +    const parts=token.split('.');if(parts.length!==3)return null;
+            +    const payload=JSON.parse(Buffer.from(parts[1],'base64url').toString('utf8'));
+            +    return payload?.sub===userId&&typeof payload.session_id==='string'&&sessionUuid.test(payload.session_id)?payload.session_id:null;
+            +  }catch{return null;}
+            +}
+            +const ver='([0-9]{1,6}(?:\\.[0-9]{1,6}){2}(?:[-+][0-9A-Za-z.-]{1,24})?|unknown)';
+            +const pwa=new RegExp('^connect-pwa/'+ver+' build/([a-fA-F0-9]{7,40}|unknown)$');
+            +const android=new RegExp('^connect-android/'+ver+' ota/([a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}|embedded|dev|unknown)$');
+            +function known(s:string){return s==='unknown'?null:s;}
+            +export function modelFromAgent(raw:unknown):string|null{
+            +  if(typeof raw!=='string')return null;
+            +  const ua=raw.slice(0,512);
+            +  if(/iPhone/i.test(ua))return 'iPhone';
+            +  if(/iPad/i.test(ua))return 'iPad';
+            +  if(/Android/i.test(ua)){
+            +    const model=/Android[^;)]*;\s*([^;)]+?)(?:\s+Build\/|[;)])/i.exec(ua)?.[1]?.trim();
+            +    if(model&&model.length<=64&&model!=='K'&&model!=='wv'&&/^[A-Za-z0-9 ._+()-]+$/.test(model))return model;
+            +    return 'Android';
+            +  }
+            +  if(/Windows/i.test(ua))return 'Windows';
+            +  if(/Macintosh/i.test(ua))return 'Mac';
+            +  if(/Linux/i.test(ua))return 'Linux';
+            +  return null;
+            +}
+            +export function deviceReport(header:string|null,ua:string|null){
+            +  if(!header||header.length>120||/[\r\n]/.test(header))return null;
+            +  const p=pwa.exec(header),a=android.exec(header),m=p||a;
+            +  if(!m)return null;
+            +  return {p_platform:p?'pwa':'android',p_model:modelFromAgent(ua),p_app_version:known(m[1]),p_build:p?known(m[2].toLowerCase()):null,p_ota:a?known(m[2].toLowerCase()):null};
+            +}
+            +// Never echo a raw user agent, token, endpoint or auth record to the client.
+            +export function safeDeviceRow(row:any){
+            +  if(!row||typeof row.id!=='string'||!sessionUuid.test(row.id))return null;
+            +  const model=typeof row.model==='string'&&row.model.length<=64&&/^[A-Za-z0-9 ._+()-]+$/.test(row.model)?row.model:modelFromAgent(row.agent);
+            +  const platform=row.platform==='pwa'||row.platform==='android'?row.platform:'unknown';
+            +  return {id:row.id,platform,model,appVersion:typeof row.appVersion==='string'?row.appVersion:null,
+            +    build:typeof row.build==='string'?row.build:null,ota:typeof row.ota==='string'?row.ota:null,
+            +    lastSeen:row.lastSeen,createdAt:row.createdAt,current:row.current===true};
+            +}
+            diff --git a/lib/settings-menu-groups.ts b/lib/settings-menu-groups.ts
+            --- a/lib/settings-menu-groups.ts
+            +++ b/lib/settings-menu-groups.ts
+            @@ -3,7 +3,7 @@
+             function settingsMenuGroup(id: string): string {
+               if (id === 'appearance' || id === 'stickers') return 'personal';
+               if (id === 'members' || id === 'usage') return 'administration';
+            -  if (id === 'notifications' || id === 'data' || id === 'privacy') return 'application';
+            +  if (id === 'notifications' || id === 'data' || id === 'privacy' || id === 'devices') return 'application';
+               if (id === 'about') return 'about';
+               return 'other';
+             }
+            diff --git a/package.json b/package.json
+            --- a/package.json
+            +++ b/package.json
+            @@ -7,7 +7,7 @@
+                 "build": "next build",
+                 "start": "next start",
+                 "typecheck": "tsc --noEmit",
+            -    "test": "node tests/settings-menu-groups.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node --test tests/invitation-demand.test.cjs && node tests/pwa-voice-waveform.test.cjs && node --test tests/pwa-voice-autoplay.test.cjs tests/pwa-client-info.test.cjs tests/message-day-divider.test.cjs tests/call-inbox-poll.test.cjs tests/web-message-push-read.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs && node --test tests/message-reactions.test.cjs tests/pwa-chat-recovery.test.cjs"
+            +    "test": "node tests/settings-menu-groups.test.cjs && node --test tests/account-devices.test.cjs tests/connect-call-multi-device-safety.test.cjs && node tests/admin-usage.test.cjs && node tests/supabase-only-rollback.test.cjs && node tests/pwa-logout-regression.test.cjs && node tests/pwa-seamless-session.test.cjs && node --test tests/invitation-demand.test.cjs && node tests/pwa-voice-waveform.test.cjs && node --test tests/pwa-voice-autoplay.test.cjs tests/pwa-client-info.test.cjs tests/message-day-divider.test.cjs tests/call-inbox-poll.test.cjs tests/web-message-push-read.test.cjs && node tests/crypto.test.cjs && node tests/migration.test.cjs && node tests/cache-browser.test.cjs && node tests/pwa-media-egress.test.cjs && node tests/media-cache-stale-error.test.cjs && node tests/media-recovery.test.cjs && node tests/call-device-ownership.test.cjs && node tests/call-server-ownership.test.cjs && node --expose-gc tests/call-rtc.integration.cjs && node tests/fix6-server.test.cjs && node tests/history-browser.test.cjs && node tests/call-push-delivery.test.cjs && node tests/call-health.test.cjs && node tests/call-turnix.test.cjs && node tests/call-history-status.test.cjs && node tests/missed-call-status.test.cjs && node tests/sonic-runner-heroes.test.cjs && node tests/pwa-accidental-selection.test.cjs && node tests/pwa-tetris.test.cjs && node tests/pwa-dock-glass-stretch.test.cjs && node tests/pwa-dock-drag.test.cjs && node tests/pwa-interface-icons.test.cjs && node tests/pwa-chat-call-controls.test.cjs && node tests/pwa-settings-icons.test.cjs && node tests/pwa-tab-frames.test.cjs && node tests/pwa-settings-frames.test.cjs && node --test tests/message-reactions.test.cjs tests/pwa-chat-recovery.test.cjs"
+               },
+               "dependencies": {
+                 "@supabase/supabase-js": "2.57.0",
+            diff --git a/sql/connect_account_devices.sql b/sql/connect_account_devices.sql
+            new file mode 100644
+            --- /dev/null
+            +++ b/sql/connect_account_devices.sql
+            @@ -0,0 +1,122 @@
+            +-- Users retain independent Auth sessions. Metadata is keyed to a signed-in session,
+            +-- never a hardware fingerprint or a push token. Only the server can call these RPCs.
+            +BEGIN;
+            +CREATE SCHEMA IF NOT EXISTS connect_device_private;
+            +REVOKE ALL ON SCHEMA connect_device_private FROM PUBLIC, anon, authenticated;
+            +CREATE TABLE IF NOT EXISTS connect_device_private.sessions (
+            + session_id uuid PRIMARY KEY REFERENCES auth.sessions(id) ON DELETE CASCADE,
+            + platform text NOT NULL CHECK (platform IN ('android','pwa')),
+            + model text CHECK (model IS NULL OR (length(model)<=64 AND model ~ '^[A-Za-z0-9 ._+()-]+$')),
+            + app_version text CHECK (app_version IS NULL OR app_version ~ '^[0-9]{1,6}(\.[0-9]{1,6}){2}([-+][0-9A-Za-z.-]{1,24})?$'),
+            + build text CHECK (build IS NULL OR build ~ '^[a-f0-9]{7,40}$'),
+            + ota text CHECK (ota IS NULL OR ota ~ '^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|embedded|dev)$'),
+            + seen_at timestamptz NOT NULL DEFAULT now()
+            +);
+            +ALTER TABLE connect_device_private.sessions ENABLE ROW LEVEL SECURITY;
+            +REVOKE ALL ON connect_device_private.sessions FROM PUBLIC, anon, authenticated;
+            +ALTER TABLE public.push_devices ADD COLUMN IF NOT EXISTS session_id uuid REFERENCES auth.sessions(id) ON DELETE CASCADE;
+            +CREATE INDEX IF NOT EXISTS connect_push_devices_session_idx ON public.push_devices(session_id) WHERE session_id IS NOT NULL;
+            +
+            +CREATE OR REPLACE FUNCTION public.connect_account_session_report(p_user_id uuid,p_session_id uuid,p_platform text,p_model text,p_app_version text,p_build text,p_ota text)
+            +RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+            +BEGIN
+            + PERFORM 1 FROM auth.sessions s WHERE s.user_id=p_user_id AND s.id=p_session_id AND (s.not_after IS NULL OR s.not_after>now()) FOR KEY SHARE;
+            + IF NOT FOUND THEN RETURN false; END IF;
+            + INSERT INTO connect_device_private.sessions AS existing(session_id,platform,model,app_version,build,ota,seen_at)
+            + VALUES(p_session_id,p_platform,p_model,p_app_version,p_build,p_ota,now())
+            + ON CONFLICT(session_id) DO UPDATE SET platform=excluded.platform,model=coalesce(excluded.model,existing.model),
+            + app_version=excluded.app_version,build=excluded.build,ota=excluded.ota,seen_at=excluded.seen_at
+            + WHERE existing.platform IS DISTINCT FROM excluded.platform OR existing.model IS DISTINCT FROM coalesce(excluded.model,existing.model)
+            + OR existing.app_version IS DISTINCT FROM excluded.app_version OR existing.build IS DISTINCT FROM excluded.build
+            + OR existing.ota IS DISTINCT FROM excluded.ota OR existing.seen_at < now()-interval '10 minutes';
+            + RETURN true;
+            +END $$;
+            +
+            +CREATE OR REPLACE FUNCTION public.connect_account_sessions(p_user_id uuid,p_session_id uuid)
+            +RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path='' AS $$
+            +DECLARE result jsonb;
+            +BEGIN
+            + IF NOT EXISTS (SELECT 1 FROM auth.sessions s WHERE s.user_id=p_user_id AND s.id=p_session_id AND (s.not_after IS NULL OR s.not_after>now())) THEN RETURN NULL; END IF;
+            + SELECT coalesce(jsonb_agg(jsonb_build_object('id',s.id,'platform',m.platform,'model',m.model,'appVersion',m.app_version,
+            + 'build',m.build,'ota',m.ota,'createdAt',s.created_at,'lastSeen',greatest(s.created_at,s.updated_at,s.refreshed_at AT TIME ZONE 'UTC',m.seen_at),
+            + 'current',s.id=p_session_id,'agent',left(s.user_agent,512)) ORDER BY (s.id=p_session_id) DESC,greatest(s.created_at,s.updated_at,s.refreshed_at AT TIME ZONE 'UTC',m.seen_at) DESC),'[]'::jsonb)
+            + INTO result FROM auth.sessions s LEFT JOIN connect_device_private.sessions m ON m.session_id=s.id
+            + WHERE s.user_id=p_user_id AND (s.not_after IS NULL OR s.not_after>now());
+            + RETURN result;
+            +END $$;
+            +
+            +CREATE OR REPLACE FUNCTION public.connect_account_revoke_session(p_user_id uuid,p_session_id uuid,p_target_session_id uuid)
+            +RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+            +BEGIN
+            + IF p_target_session_id IS NULL OR p_target_session_id=p_session_id THEN RETURN false; END IF;
+            + PERFORM 1 FROM auth.sessions s WHERE s.user_id=p_user_id AND s.id=p_session_id AND (s.not_after IS NULL OR s.not_after>now()) FOR KEY SHARE;
+            + IF NOT FOUND THEN RETURN false; END IF;
+            + DELETE FROM auth.sessions s WHERE s.user_id=p_user_id AND s.id=p_target_session_id;
+            + IF NOT FOUND THEN RETURN false; END IF;
+            + -- Cascade removes bound push subscriptions and refresh tokens. Legacy subscriptions
+            + -- cannot safely be attributed to an individual session: retire only unbound ones
+            + -- on this same account after explicit remote logout; other sessions remain intact.
+            + DELETE FROM public.push_devices p WHERE p.user_id=p_user_id AND p.session_id IS NULL;
+            + RETURN true;
+            +END $$;
+            +
+            +CREATE OR REPLACE FUNCTION public.connect_account_register_push(p_user_id uuid,p_session_id uuid,p_platform text,p_endpoint text,p_subscription jsonb)
+            +RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+            +BEGIN
+            + PERFORM 1 FROM auth.sessions s WHERE s.user_id=p_user_id AND s.id=p_session_id AND (s.not_after IS NULL OR s.not_after>now()) FOR KEY SHARE;
+            + IF NOT FOUND THEN RETURN false; END IF;
+            + INSERT INTO public.push_devices(user_id,platform,endpoint,subscription,updated_at,session_id)
+            + VALUES(p_user_id,p_platform,p_endpoint,p_subscription,now(),p_session_id)
+            + ON CONFLICT(user_id,endpoint) DO UPDATE SET platform=excluded.platform,subscription=excluded.subscription,updated_at=excluded.updated_at,session_id=excluded.session_id;
+            + RETURN true;
+            +END $$;
+            +
+            +REVOKE ALL ON FUNCTION public.connect_account_session_report(uuid,uuid,text,text,text,text,text),public.connect_account_sessions(uuid,uuid),public.connect_account_revoke_session(uuid,uuid,uuid),public.connect_account_register_push(uuid,uuid,text,text,jsonb) FROM PUBLIC, anon, authenticated;
+            +GRANT EXECUTE ON FUNCTION public.connect_account_session_report(uuid,uuid,text,text,text,text,text),public.connect_account_sessions(uuid,uuid),public.connect_account_revoke_session(uuid,uuid,uuid),public.connect_account_register_push(uuid,uuid,text,text,jsonb) TO service_role;
+            +
+            +-- Tests run with only temporary fixtures, never real users, sessions or endpoints.
+            +DO $test$
+            +DECLARE ua uuid:=gen_random_uuid(); ub uuid:=gen_random_uuid(); a uuid:=gen_random_uuid(); b uuid:=gen_random_uuid(); x uuid:=gen_random_uuid(); old_at timestamptz; result jsonb; definition text; sig text; fn text;
+            +BEGIN
+            + CREATE TEMP TABLE test_device_auth (id uuid PRIMARY KEY,user_id uuid NOT NULL,not_after timestamptz,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),refreshed_at timestamp,user_agent text) ON COMMIT DROP;
+            + CREATE TEMP TABLE test_device_metadata (session_id uuid PRIMARY KEY REFERENCES test_device_auth(id) ON DELETE CASCADE,platform text,model text,app_version text,build text,ota text,seen_at timestamptz) ON COMMIT DROP;
+            + CREATE TEMP TABLE test_device_push (user_id uuid,platform text,endpoint text,subscription jsonb,updated_at timestamptz,session_id uuid REFERENCES test_device_auth(id) ON DELETE CASCADE,UNIQUE(user_id,endpoint)) ON COMMIT DROP;
+            + FOREACH sig IN ARRAY ARRAY['connect_account_session_report(uuid,uuid,text,text,text,text,text)','connect_account_sessions(uuid,uuid)','connect_account_revoke_session(uuid,uuid,uuid)','connect_account_register_push(uuid,uuid,text,text,jsonb)'] LOOP
+            +  fn:=split_part(sig,'(',1); definition:=pg_get_functiondef(('public.'||sig)::regprocedure);
+            +  definition:=replace(definition,'public.'||fn||'(', 'pg_temp.'||fn||'(');
+            +  definition:=replace(definition,'auth.sessions','pg_temp.test_device_auth');
+            +  definition:=replace(definition,'connect_device_private.sessions','pg_temp.test_device_metadata');
+            +  definition:=replace(definition,'public.push_devices','pg_temp.test_device_push');
+            +  EXECUTE definition;
+            +  ASSERT NOT has_function_privilege('authenticated',('public.'||sig)::regprocedure,'EXECUTE');
+            +  ASSERT NOT has_function_privilege('anon',('public.'||sig)::regprocedure,'EXECUTE');
+            +  ASSERT has_function_privilege('service_role',('public.'||sig)::regprocedure,'EXECUTE');
+            + END LOOP;
+            + INSERT INTO pg_temp.test_device_auth(id,user_id) VALUES(a,ua),(b,ua),(x,ub);
+            + ASSERT NOT pg_temp.connect_account_session_report(ub,b,'android','test','3.0.10',NULL,'embedded');
+            + ASSERT pg_temp.connect_account_session_report(ua,b,'android','RMP2106','3.0.10',NULL,'embedded');
+            + UPDATE pg_temp.test_device_metadata SET seen_at=now()-interval '2 minutes' WHERE session_id=b RETURNING seen_at INTO old_at;
+            + ASSERT pg_temp.connect_account_session_report(ua,b,'android','RMP2106','3.0.10',NULL,'embedded');
+            + ASSERT (SELECT seen_at=old_at FROM pg_temp.test_device_metadata WHERE session_id=b),'unchanged verification wrote metadata';
+            + ASSERT pg_temp.connect_account_session_report(ua,b,'android','RMP2106','3.0.11',NULL,'embedded');
+            + ASSERT (SELECT app_version='3.0.11' FROM pg_temp.test_device_metadata WHERE session_id=b);
+            + result:=pg_temp.connect_account_sessions(ua,a);
+            + ASSERT jsonb_array_length(result)=2 AND (result->0->>'id')::uuid=a AND (result->0->>'current')::boolean;
+            + ASSERT pg_temp.connect_account_sessions(ub,a) IS NULL;
+            + ASSERT pg_temp.connect_account_register_push(ua,a,'android','a',NULL);
+            + ASSERT pg_temp.connect_account_register_push(ua,b,'android','b',NULL);
+            + ASSERT NOT pg_temp.connect_account_register_push(ub,b,'android','wrong',NULL);
+            + INSERT INTO pg_temp.test_device_push(user_id,endpoint) VALUES(ua,'legacy'),(ub,'other');
+            + ASSERT NOT pg_temp.connect_account_revoke_session(ua,a,a);
+            + ASSERT NOT pg_temp.connect_account_revoke_session(ua,a,x);
+            + ASSERT pg_temp.connect_account_revoke_session(ua,a,b);
+            + ASSERT EXISTS(SELECT 1 FROM pg_temp.test_device_auth WHERE id=a);
+            + ASSERT EXISTS(SELECT 1 FROM pg_temp.test_device_auth WHERE id=x);
+            + ASSERT NOT EXISTS(SELECT 1 FROM pg_temp.test_device_auth WHERE id=b);
+            + ASSERT NOT EXISTS(SELECT 1 FROM pg_temp.test_device_metadata WHERE session_id=b);
+            + ASSERT (SELECT count(*) FROM pg_temp.test_device_push)=2 AND EXISTS(SELECT 1 FROM pg_temp.test_device_push WHERE endpoint='a');
+            + ASSERT NOT pg_temp.connect_account_register_push(ua,b,'android','b',NULL);
+            + ASSERT pg_temp.connect_account_sessions(ua,b) IS NULL;
+            +END $test$;
+            +NOTIFY pgrst,'reload schema';
+            +COMMIT;
+            diff --git a/sql/connect_call_multi_device_safety.sql b/sql/connect_call_multi_device_safety.sql
+            new file mode 100644
+            --- /dev/null
+            +++ b/sql/connect_call_multi_device_safety.sql
+            @@ -0,0 +1,64 @@
+            +-- Connect: device-local failures must not finish account-wide ringing.
+            +-- Preserve both existing RPC signatures, ownership and ACLs. No table changes.
+            +
+            +CREATE OR REPLACE FUNCTION public.connect_finish_audio_call(p_call_id uuid, p_reason text DEFAULT 'hangup'::text)
+            + RETURNS public.connect_calls
+            + LANGUAGE plpgsql
+            + SECURITY DEFINER
+            + SET search_path TO ''
+            +AS $function$
+            +declare v_call public.connect_calls; v_state text;
+            +begin
+            +  if auth.uid() is null then raise exception 'Not authenticated'; end if;
+            +  select * into v_call from public.connect_calls where id=p_call_id for update;
+            +  if not found or auth.uid() not in(v_call.caller_id,v_call.callee_id) then
+            +    raise exception 'Call unavailable';
+            +  end if;
+            +  if v_call.status not in('ringing','active') then return v_call; end if;
+            +  -- A local callee failure is never an account-wide rejection. Older callers
+            +  -- keep their existing failure behavior; installed clients may still use
+            +  -- legacy active hangup after verifying their own accepted answer locally.
+            +  if auth.uid()=v_call.callee_id and (p_reason='failed' or
+            +    (v_call.status='ringing' and coalesce(p_reason,'') not in ('decline','busy'))) then
+            +    return v_call;
+            +  end if;
+            +  -- connect-call-response-owner-v1
+            +  if p_reason in ('decline', 'busy') and v_call.status <> 'ringing' then return v_call; end if;
+            +  v_state := case
+            +    when v_call.status='ringing' and v_call.callee_id=auth.uid() and p_reason='decline' then 'declined'
+            +    when v_call.status='ringing' and v_call.callee_id=auth.uid() and p_reason='busy' then 'busy'
+            +    when v_call.status='ringing' and v_call.caller_id=auth.uid() and p_reason='missed'
+            +      and v_call.created_at<now()-interval '40 seconds' then 'missed'
+            +    when p_reason='failed' then 'failed'
+            +    else 'ended' end;
+            +  update public.connect_calls set status=v_state,ended_at=now() where id=p_call_id returning * into v_call;
+            +  return v_call;
+            +end;$function$;
+            +
+            +CREATE OR REPLACE FUNCTION public.connect_finish_owned_audio_call(p_call_id uuid, p_reason text, p_answer_sha256 text DEFAULT NULL::text)
+            + RETURNS public.connect_calls
+            + LANGUAGE plpgsql
+            + SECURITY DEFINER
+            + SET search_path TO ''
+            +AS $function$
+            +declare v_call public.connect_calls;
+            +begin
+            +  if auth.uid() is null then raise exception 'Not authenticated'; end if;
+            +  if p_reason not in ('failed','hangup') or p_reason is null then raise exception 'Invalid finish reason'; end if;
+            +  select * into v_call from public.connect_calls where id=p_call_id for update;
+            +  if not found or auth.uid() not in (v_call.caller_id,v_call.callee_id) then
+            +    raise exception 'Call unavailable';
+            +  end if;
+            +  if v_call.status not in ('ringing','active') then return v_call; end if;
+            +  if auth.uid()=v_call.callee_id then
+            +    -- Ringing is account-wide. Only an explicit decline/busy uses the legacy
+            +    -- RPC; failure/cancel on this device must not interfere with other devices.
+            +    if v_call.status='ringing' then return v_call; end if;
+            +    if p_answer_sha256 is null or v_call.answer->>'sdp' is null or
+            +       p_answer_sha256 <> pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_call.answer->>'sdp','UTF8')),'hex') then
+            +      return v_call;
+            +    end if;
+            +  end if;
+            +  update public.connect_calls set status=case when p_reason='failed' then 'failed' else 'ended' end,ended_at=now() where id=p_call_id returning * into v_call;
+            +  return v_call;
+            +end $function$;
+            diff --git a/tests/account-devices.test.cjs b/tests/account-devices.test.cjs
+            new file mode 100644
+            --- /dev/null
+            +++ b/tests/account-devices.test.cjs
+            @@ -0,0 +1,18 @@
+            +const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const ts=require('typescript');
+            +function load(path,dependencies={}){const output=ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;const exports={};new Function('exports','require',output)(exports,name=>{if(name in dependencies)return dependencies[name];throw Error(name)});return exports;}
+            +const info=load('lib/server/connect-device-info.ts');
+            +const user='10000000-0000-4000-8000-000000000001',current='20000000-0000-4000-8000-000000000002',other='30000000-0000-4000-8000-000000000003';
+            +const token='header.'+Buffer.from(JSON.stringify({sub:user,session_id:current})).toString('base64url')+'.signature';
+            +const req=(method='GET',id=other,auth=token)=>new Request('https://connect.example/api/account/devices',{method,headers:{Authorization:'Bearer '+auth},...(method==='DELETE'?{body:JSON.stringify({id})}:{})});
+            +test('minimal client labels reject embedded identifiers or injection; Android UA reports only model',()=>{
+            + assert.deepEqual(info.deviceReport('connect-android/3.0.10 ota/embedded','Mozilla/5.0 (Linux; Android 11; RMP2106 Build/RKQ1; wv)'),{p_platform:'android',p_model:'RMP2106',p_app_version:'3.0.10',p_build:null,p_ota:'embedded'});
+            + assert.equal(info.deviceReport('connect-pwa/3.0.0 build/abcdef0','iPhone').p_model,'iPhone');
+            + for(const value of ['connect-pwa/3.0.0 build/abcdef0\nsecret','connect-android/3.0.10 ota/xyz','x connect-pwa/3.0.0 build/abcdef0'])assert.equal(info.deviceReport(value,'iPhone'),null);
+            + assert.equal(info.sessionIdFromAuthenticatedToken(token,user),current);
+            + assert.equal(info.sessionIdFromAuthenticatedToken(token,other),null);
+            +});
+            +function scenario({blocked=false,invalid=false,revoked=false,targetFound=true}={}){let calls=[];const client={auth:{getUser:async()=>invalid?{data:{user:null},error:{status:401}}:{data:{user:{id:user}},error:null}},from:()=>({select(){return this},eq(){return this},async maybeSingle(){return {data:{is_blocked:blocked}}}}),rpc:async(name,params)=>{calls.push({name,params});return {data:name==='connect_account_sessions'?(revoked?null:[{id:current,platform:'android',current:true,agent:'Secret Raw UA',model:'RMP2106',appVersion:'3.0.10',ota:'embedded',createdAt:'2026-12-25',lastSeen:'2026-12-25',endpoint:'secret',token:'secret'}]):targetFound}}};const route=load('app/api/account/devices/route.ts',{'../../../../lib/server/admin':{adminClient:()=>client},'../../../../lib/server/connect-device-info':info});return {route,calls}}
+            +test('GET checks authenticated identity, returns only the account sessions and strips secrets',async()=>{const {route,calls}=scenario();const r=await route.GET(req());assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store, private');const body=await r.json();assert.equal(body.devices[0].model,'RMP2106');assert.equal(body.devices[0].current,true);assert.doesNotMatch(JSON.stringify(body),/Secret|secret|agent|endpoint|token/);assert.deepEqual(calls,[{name:'connect_account_sessions',params:{p_user_id:user,p_session_id:current}}]);});
+            +test('invalid, blocked and revoked sessions cannot list devices',async()=>{for(const [options,status] of [[{invalid:true},401],[{blocked:true},403],[{revoked:true},401]]){const {route}=scenario(options);assert.equal((await route.GET(req())).status,status)}});
+            +test('selected remote revoke is scoped to current signed-in user and blocks self-revoke',async()=>{const {route,calls}=scenario();assert.equal((await route.DELETE(req('DELETE',current))).status,400);assert.equal(calls.length,0);assert.equal((await route.DELETE(req('DELETE',other))).status,200);assert.deepEqual(calls,[{name:'connect_account_revoke_session',params:{p_user_id:user,p_session_id:current,p_target_session_id:other}}]);const missing=scenario({targetFound:false});assert.equal((await missing.route.DELETE(req('DELETE',other))).status,409)});
+            +test('client screen only mounts for Devices, has explicit confirmation and no background polling',()=>{let page=fs.readFileSync('app/page.tsx','utf8'),ui=fs.readFileSync('components/DeviceSettings.tsx','utf8');assert.match(page,/settingsPage==='devices' && <DeviceSettings key=\{user.id\}/);assert.match(page,/X-Connect-Client-Info/);assert.doesNotMatch(ui,/setInterval\(/);assert.match(ui,/device\?\.current/);assert.match(ui,/session\.user\.id!==userId/);assert.match(ui,/request\?\.abort\(\)/);assert.match(ui,/Подтвердить/);assert.match(ui,/method:'DELETE'/)});
+            diff --git a/tests/call-inbox-poll.test.cjs b/tests/call-inbox-poll.test.cjs
+            --- a/tests/call-inbox-poll.test.cjs
+            +++ b/tests/call-inbox-poll.test.cjs
+            @@ -39,14 +39,14 @@
+               const realtime={isConnected:()=>socket,heartbeatCallback:oldHeartbeat,onHeartbeat(cb){this.heartbeatCallback=cb;}};
+               const client={realtime,channel:()=>channel,async removeChannel(c){assert.equal(c,channel);removed++;},from(table){
+                 assert.equal(table,'connect_calls');const query={filters:{}};
+            -    const builder={select(){return this;},eq(col,val){query.filters[col]=val;return this;},gte(){return this;},order(){return this;},limit(){return this;},abortSignal(){return this;},async maybeSingle(){
+            +    const builder={select(){return this;},eq(col,val){query.filters[col]=val;return this;},neq(col,val){query.excluded=val;return this;},gte(){return this;},order(){return this;},limit(){return this;},abortSignal(){return this;},async maybeSingle(){
+                   if(query.filters.status==='ringing'||query.filters.id)rest.push({at,...query.filters});
+                   if(query.filters.status==='ringing'&&beforeFetch){const p=beforeFetch;beforeFetch=null;await p;}
+            -      return {data:query.filters.status==='ringing'?row:query.filters.id?row:null,error:null};
+            +      return {data:query.filters.status==='ringing'&&row?.id===query.excluded?null:query.filters.status==='ringing'?row:query.filters.id?row:null,error:null};
+                 }};
+                 return builder;
+               }};
+            -  const c={client,userId:'test-recipient',callRef:{current:null},pcRef:{current:null},missedCheckedRef:{current:false},syncingRef:{current:false},outgoingPendingRef:{current:false},document:doc,navigator:nav,window:listen('window'),Date:Clock,AbortController,DOMException,performance:{now:()=>at},setInterval:(f,d)=>timer(f,d,true),clearInterval:i=>timers.delete(i),setTimeout:(f,d)=>timer(f,d,false),clearTimeout:i=>timers.delete(i),queueMicrotask,flushLocalIce:async()=>{},pullIce:async()=>{},setToast(){},cleanup(){},presentIncoming(v){updates.push(v.id);c.callRef.current=v;},onUpdatedCall:async()=>{}};
+            +  const c={client,userId:'test-recipient',callRef:{current:null},pcRef:{current:null},missedCheckedRef:{current:false},syncingRef:{current:false},outgoingPendingRef:{current:false},locallyClosedIncomingRef:{current:null},document:doc,navigator:nav,window:listen('window'),Date:Clock,AbortController,DOMException,performance:{now:()=>at},setInterval:(f,d)=>timer(f,d,true),clearInterval:i=>timers.delete(i),setTimeout:(f,d)=>timer(f,d,false),clearTimeout:i=>timers.delete(i),queueMicrotask,flushLocalIce:async()=>{},pullIce:async()=>{},setToast(){},cleanup(){},presentIncoming(v){updates.push(v.id);c.callRef.current=v;},onUpdatedCall:async()=>{}};
+               async function advance(t){
+                 for(;;){
+                   const next=[...timers.values()].filter(x=>x.at<=t).sort((a,b)=>a.at-b.at||a.key-b.key)[0];
+            @@ -130,3 +130,5 @@
+               assert.equal(h.rest.length,2);
+               h.dispose();
+             });
+            +
+            +test('a locally failed ringing id is excluded from recovery, another call still presents',async()=>{const h=await setup();h.c.locallyClosedIncomingRef.current={id:ring.id,until:Date.parse('2026-12-20T17:01:00Z')};h.setRow(ring);await h.emit('sw','message',{data:{type:'CONNECT_INCOMING_CALL'}});assert.deepEqual(h.updates,[]);h.setRow({...ring,id:'next-call'});await h.emit('sw','message',{data:{type:'CONNECT_INCOMING_CALL'}});assert.deepEqual(h.updates,['next-call']);h.dispose();});
+            diff --git a/tests/connect-call-multi-device-safety.test.cjs b/tests/connect-call-multi-device-safety.test.cjs
+            new file mode 100644
+            --- /dev/null
+            +++ b/tests/connect-call-multi-device-safety.test.cjs
+            @@ -0,0 +1,61 @@
+            +const assert = require('node:assert/strict');
+            +const fs = require('node:fs');
+            +const path = require('node:path');
+            +const { test } = require('node:test');
+            +const { PGlite } = require('@electric-sql/pglite');
+            +
+            +const caller='00000000-0000-4000-8000-000000000001';
+            +const callee='00000000-0000-4000-8000-000000000002';
+            +const stranger='00000000-0000-4000-8000-000000000003';
+            +const id='10000000-0000-4000-8000-000000000001';
+            +const first={type:'answer',sdp:'v=0 first answer - synthetic'};
+            +const second={type:'answer',sdp:'v=0 second answer - synthetic'};
+            +
+            +test('local callee failures never overwrite ringing or another answer; explicit decline and caller failure still work',async t=>{
+            +  const db=new PGlite(); t.after(()=>db.close());
+            +  await db.exec(`create role authenticated; create schema auth;
+            +    create function auth.uid() returns uuid language sql stable as $$
+            +      select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+            +    create table public.connect_calls(id uuid primary key,caller_id uuid not null,callee_id uuid not null,
+            +      status text not null,answer jsonb,created_at timestamptz not null default now(),answered_at timestamptz,ended_at timestamptz);
+            +  `);
+            +  const baseline=fs.readFileSync(path.join(__dirname,'fixtures/connect-call-rpcs-baseline.sql'),'utf8');
+            +  await db.exec(baseline);
+            +  const functions=['connect_finish_audio_call(uuid,text)','connect_finish_owned_audio_call(uuid,text,text)'];
+            +  for(const name of functions)await db.exec('revoke all on function public.'+name+' from public; grant execute on function public.'+name+' to authenticated;');
+            +  const acl=async()=> (await db.query('select oid::regprocedure::text as name,proacl::text acl from pg_proc where oid = any($1::regprocedure[]) order by name',[functions])).rows;
+            +  const before=await acl();
+            +  if(!process.env.CONNECT_TEST_UNPATCHED)await db.exec(fs.readFileSync(path.join(__dirname,'../sql/connect_call_multi_device_safety.sql'),'utf8'));
+            +  assert.deepEqual(await acl(),before);
+            +  async function reset(){await db.exec('reset role');await db.query("delete from public.connect_calls where id = $1",[id]);await db.query("insert into public.connect_calls(id,caller_id,callee_id,status) values($1,$2,$3,'ringing')",[id,caller,callee]);}
+            +  async function as(id){await db.exec('reset role; set role authenticated;'); await db.query("select set_config('request.jwt.claim.sub',$1,false)",[id]);}
+            +  const guard=async(reason,witness=null)=>(await db.query('select * from public.connect_finish_owned_audio_call($1,$2,$3)',[id,reason,witness])).rows[0];
+            +  const finish=async(reason)=>(await db.query('select * from public.connect_finish_audio_call($1,$2)',[id,reason])).rows[0];
+            +  const answer=async(payload)=>(await db.query('select * from public.connect_answer_audio_call($1,$2::jsonb)',[id,JSON.stringify(payload)])).rows[0];
+            +  const sha=async(sdp)=>(await db.query("select encode(sha256(convert_to($1,'UTF8')),'hex') as h",[sdp])).rows[0].h;
+            +  const firstSha=await sha(first.sdp),secondSha=await sha(second.sdp);
+            +  await reset(); await as(callee);
+            +  for(const [reason,witness] of [['failed',null],['failed',firstSha],['hangup',null]])
+            +    assert.equal((await guard(reason,witness)).status,'ringing');
+            +  for(const reason of ['failed','hangup','missed'])
+            +    assert.equal((await finish(reason)).status,'ringing');
+            +  assert.equal((await answer(first)).status,'active');
+            +  await assert.rejects(()=>answer(second),/already answered/);
+            +  for(const [reason,witness] of [['failed',null],['failed',secondSha],['hangup',secondSha]])
+            +    assert.equal((await guard(reason,witness)).status,'active');
+            +  for(const reason of ['failed','decline','busy'])
+            +    assert.equal((await finish(reason)).status,'active');
+            +  assert.equal((await guard('failed',firstSha)).status,'failed');
+            +  assert.equal((await guard('hangup',null)).status,'failed');
+            +  await reset();await as(callee);
+            +  assert.equal((await finish('decline')).status,'declined');
+            +  await reset();await as(callee);await answer(first);
+            +  assert.equal((await finish('hangup')).status,'ended'); // compatibility with installed APK
+            +  await reset();await as(caller);
+            +  assert.equal((await finish('failed')).status,'failed');
+            +  await reset();await as(callee);await answer(first);await as(caller);
+            +  assert.equal((await guard('failed',null)).status,'failed');
+            +  await reset();await as(stranger);
+            +  await assert.rejects(()=>finish('failed'),/Call unavailable/);
+            +  await assert.rejects(()=>guard('failed'),/Call unavailable/);
+            +});
+            diff --git a/tests/fixtures/connect-call-rpcs-baseline.sql b/tests/fixtures/connect-call-rpcs-baseline.sql
+            new file mode 100644
+            --- /dev/null
+            +++ b/tests/fixtures/connect-call-rpcs-baseline.sql
+            @@ -0,0 +1,69 @@
+            +CREATE OR REPLACE FUNCTION public.connect_answer_audio_call(p_call_id uuid, p_answer jsonb)
+            + RETURNS public.connect_calls
+            + LANGUAGE plpgsql
+            + SECURITY DEFINER
+            + SET search_path TO ''
+            +AS $function$
+            +declare v_result public.connect_calls;
+            +begin
+            +  if auth.uid() is null then raise exception 'Not authenticated'; end if;
+            +  if p_answer->>'type' <> 'answer' or length(coalesce(p_answer->>'sdp','')) not between 20 and 65000 then
+            +    raise exception 'Invalid audio answer';
+            +  end if;
+            +  update public.connect_calls
+            +    set answer=p_answer,status='active',answered_at=now()
+            +    where id=p_call_id and callee_id=auth.uid() and status='ringing'
+            +      and created_at>now()-interval '60 seconds'
+            +    returning * into v_result;
+            +  if not found then raise exception 'Call unavailable or already answered'; end if;
+            +  return v_result;
+            +end;$function$;
+            +CREATE OR REPLACE FUNCTION public.connect_finish_audio_call(p_call_id uuid, p_reason text DEFAULT 'hangup'::text)
+            + RETURNS public.connect_calls
+            + LANGUAGE plpgsql
+            + SECURITY DEFINER
+            + SET search_path TO ''
+            +AS $function$
+            +declare v_call public.connect_calls; v_state text;
+            +begin
+            +  if auth.uid() is null then raise exception 'Not authenticated'; end if;
+            +  select * into v_call from public.connect_calls where id=p_call_id for update;
+            +  if not found or auth.uid() not in(v_call.caller_id,v_call.callee_id) then
+            +    raise exception 'Call unavailable';
+            +  end if;
+            +  if v_call.status not in('ringing','active') then return v_call; end if;
+            +  -- connect-call-response-owner-v1
+            +  if p_reason in ('decline', 'busy') and v_call.status <> 'ringing' then return v_call; end if;
+            +  v_state := case
+            +    when v_call.status='ringing' and v_call.callee_id=auth.uid() and p_reason='decline' then 'declined'
+            +    when v_call.status='ringing' and v_call.callee_id=auth.uid() and p_reason='busy' then 'busy'
+            +    when v_call.status='ringing' and v_call.caller_id=auth.uid() and p_reason='missed'
+            +      and v_call.created_at<now()-interval '40 seconds' then 'missed'
+            +    when p_reason='failed' then 'failed'
+            +    else 'ended' end;
+            +  update public.connect_calls set status=v_state,ended_at=now() where id=p_call_id returning * into v_call;
+            +  return v_call;
+            +end;$function$;
+            +CREATE OR REPLACE FUNCTION public.connect_finish_owned_audio_call(p_call_id uuid, p_reason text, p_answer_sha256 text DEFAULT NULL::text)
+            + RETURNS public.connect_calls
+            + LANGUAGE plpgsql
+            + SECURITY DEFINER
+            + SET search_path TO ''
+            +AS $function$
+            +declare v_call public.connect_calls;
+            +begin
+            +  if auth.uid() is null then raise exception 'Not authenticated'; end if;
+            +  if p_reason not in ('failed','hangup') or p_reason is null then raise exception 'Invalid finish reason'; end if;
+            +  select * into v_call from public.connect_calls where id=p_call_id for update;
+            +  if not found or auth.uid() not in (v_call.caller_id,v_call.callee_id) then
+            +    raise exception 'Call unavailable';
+            +  end if;
+            +  if v_call.status not in ('ringing','active') then return v_call; end if;
+            +  if v_call.status='active' and auth.uid()=v_call.callee_id and
+            +    (p_answer_sha256 is null or v_call.answer->>'sdp' is null or
+            +     p_answer_sha256 <> pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_call.answer->>'sdp','UTF8')),'hex')) then
+            +    return v_call;
+            +  end if;
+            +  update public.connect_calls set status=case when p_reason='failed' then 'failed' else 'ended' end,ended_at=now() where id=p_call_id returning * into v_call;
+            +  return v_call;
+            +end $function$;
+            diff --git a/tests/pwa-seamless-session.test.cjs b/tests/pwa-seamless-session.test.cjs
+            --- a/tests/pwa-seamless-session.test.cjs
+            +++ b/tests/pwa-seamless-session.test.cjs
+            @@ -15,6 +15,7 @@
+               const verifiedSessionRef={current:verified};
+               const session={access_token:'safe-unit-test-token',user:{id:'demo-user'}};
+               const deps={
+            +    pwaClientInfo:'connect-pwa/3.0.0 build/abcdef0',
+                 useCallback:fn=>fn,
+                 supabase:{auth:{getSession:async()=>({data:{session:sessionMissing?null:session},error:null})}},
+                 verifiedSessionRef,
+            @@ -33,7 +34,8 @@
+                 invited:false,
+                 passwordRecoveryPending:{current:false},
+                 window:{__connectPrepareSession:async()=>{}},
+            -    fetch:async()=>{
+            +    fetch:async(url,init)=>{
+            +      events.push(['verify-request',url,init?.headers]);
+                   if(networkFailure)throw new TypeError('Failed to fetch');
+                   return {status,ok:status>=200&&status<300,json:async()=>({ok:!serverMismatch,userId:serverMismatch?'somebody-else':session.user.id})};
+                 },
+            @@ -125,3 +127,5 @@
+               assert.match(source,/connectionStatus!=='online'/);
+               assert.match(source,/const timer=window\.setInterval\(onReturn,60000\)/);
+             });
+            +
+            +test('device metadata piggybacks on the existing verify request',async()=>{const h=scenario({verified:true});await h.verifyAuth();const req=h.events.filter(e=>e[0]==='verify-request');assert.equal(req.length,1);assert.equal(req[0][1],'/api/auth/verify');assert.equal(req[0][2]['X-Connect-Client-Info'],'connect-pwa/3.0.0 build/abcdef0');assert.equal(req[0][2].Authorization,'Bearer safe-unit-test-token');});
+            diff --git a/components/ConnectAudioCalls.tsx b/components/ConnectAudioCalls.tsx
+            --- a/components/ConnectAudioCalls.tsx
+            +++ b/components/ConnectAudioCalls.tsx
+            @@ -250,6 +250,7 @@
+               // localDescription grows as ICE is gathered. Compare the immutable SDP that
+               // won the server's answer transaction, never the mutable browser snapshot.
+               const submittedAnswerRef = useRef<RTCSessionDescriptionInit | null>(null);
+            +  const locallyClosedIncomingRef = useRef<{id:string;until:number}|null>(null);
+               const outgoingPendingRef = useRef(false);
+               const enteredRef = useRef(false);
+               const syncingRef = useRef(false);
+            @@ -451,19 +452,41 @@
+                 }
+               }
+             
+            +  async function sendFinishFor(
+            +    current: CallRow,
+            +    reason: 'hangup' | 'decline' | 'missed' | 'failed' | 'busy',
+            +    submittedSdp?: string,
+            +  ) {
+            +    if (!client) return;
+            +    const guarded = current.callee_id === userId && (reason === 'failed' || reason === 'hangup');
+            +    if (guarded && !submittedSdp) return; // Local cleanup only: no ownership evidence.
+            +    try {
+            +      let witness: string | null = null;
+            +      if (guarded) {
+            +        const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(submittedSdp!));
+            +        witness = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+            +      }
+            +      const { data, error: rpcError } = guarded
+            +        ? await client.rpc('connect_finish_owned_audio_call', {
+            +          p_call_id: current.id, p_reason: reason, p_answer_sha256: witness,
+            +        })
+            +        : await client.rpc('connect_finish_audio_call', { p_call_id: current.id, p_reason: reason });
+            +      if (rpcError) console.warn('Connect call state:', rpcError.message);
+            +      else if (data && ['ended','declined','missed','busy','failed'].includes((data as CallRow).status))
+            +        void notifyCallEnded(current.id);
+            +    } catch (error) {
+            +      console.warn('Connect call finish did not complete:', friendlyError(error));
+            +    }
+            +  }
+            +
+               async function finish(reason: 'hangup' | 'decline' | 'missed' | 'failed' | 'busy' = 'hangup') {
+                 const current = callRef.current;
+            -    const acceptedHere=current?.status==='active'&&!!submittedAnswerRef.current?.sdp&&current.answer?.sdp===submittedAnswerRef.current.sdp;
+            -    const wireReason=current?.callee_id===userId&&!acceptedHere?'decline':reason;
+            +    const submittedSdp = submittedAnswerRef.current?.sdp;
+            +    if (current && current.callee_id === userId && (reason === 'failed' || reason === 'hangup'))
+            +      locallyClosedIncomingRef.current = { id: current.id, until: Date.now() + 60000 };
+                 traceCall(current?.id,'finish','ended',reason);
+                 cleanup();
+            -    if (current && client) {
+            -      const { error: rpcError } = await client.rpc('connect_finish_audio_call', {
+            -        p_call_id: current.id, p_reason: wireReason,
+            -      });
+            -      if (rpcError) console.warn('Connect call state:', rpcError.message);
+            -      else void notifyCallEnded(current.id);
+            -    }
+            +    if (current) await sendFinishFor(current, reason, submittedSdp);
+               }
+             
+               function connectionDeadline(pc:RTCPeerConnection,generation:number,ms=25000){
+            @@ -579,6 +602,7 @@
+               function presentIncoming(row: CallRow) {
+                 if (!userId || row.callee_id !== userId || callRef.current || outgoingPendingRef.current) return;
+                 if (row.status !== 'ringing' || Date.now() - Date.parse(row.created_at) > 59000) return;
+            +    if (locallyClosedIncomingRef.current?.id === row.id && locallyClosedIncomingRef.current.until > Date.now()) return;
+                 callRef.current = row; setShown(row); setShownName('Собеседник'); setShownPeerId(row.caller_id); setPhase('incoming'); setError('');
+                 if (client) {
+                   void client.from('profiles').select('display_name').eq('id', row.caller_id).maybeSingle()
+            @@ -636,6 +660,8 @@
+                         .eq('callee_id', userId).eq('status', 'ringing')
+                         .gte('created_at', new Date(Date.now() - 59000).toISOString())
+                         .order('created_at', { ascending: false }).limit(1);
+            +          const local=locallyClosedIncomingRef.current;
+            +          if(local && local.until>Date.now())ringing.neq('id',local.id);
+                       const {data,error}=await (browser?chatDeadline(signal=>ringing.abortSignal(signal).maybeSingle(),8000,lifetime.signal):ringing.maybeSingle());
+                       if (active && data) presentIncoming(data as CallRow);
+                       if (active && (!browser||!error) && !data && !callRef.current && !missedCheckedRef.current) {
+            @@ -833,9 +859,8 @@
+                   });
+                   if (rpcError || !data) throw new Error(rpcError?.message || 'Звонок уже завершён');
+                   if (generation !== generationRef.current) {
+            -        // The accepted RPC may complete after a local cancel. Finish that ID,
+            -        // without touching a new call's microphone, state or timers.
+            -        await client.rpc('connect_finish_audio_call', { p_call_id: row.id, p_reason: 'hangup' });
+            +        // Close only our accepted answer, without touching a new local call.
+            +        await sendFinishFor(row, 'hangup', submitted.sdp);
+                     return;
+                   }
+                   callRef.current = data as CallRow; setShown(data as CallRow);
+            @@ -843,11 +868,9 @@
+                 } catch (e) {
+                   if (generation !== generationRef.current) return;
+                   setToast(`Не удалось принять звонок: ${friendlyError(e)}`);
+            -      const acceptedHere = callRef.current?.status === 'active' &&
+            -        !!submittedAnswerRef.current?.sdp && callRef.current.answer?.sdp === submittedAnswerRef.current.sdp;
+            -      // A losing device must not hang up a call already accepted elsewhere.
+            -      // The matching server guard ignores a late decline of an active call.
+            -      void finish(acceptedHere ? 'failed' : 'decline');
+            +      // A technical failure is not an explicit user decline. The guarded RPC
+            +      // can act only on the accepted answer belonging to this device.
+            +      void finish('failed');
+                 } finally {
+                   if (generation === generationRef.current) answerPendingRef.current = false;
+                 }
+            diff --git a/tests/call-device-ownership.test.cjs b/tests/call-device-ownership.test.cjs
+            --- a/tests/call-device-ownership.test.cjs
+            +++ b/tests/call-device-ownership.test.cjs
+            @@ -24,6 +24,7 @@
+               };
+               const c = {
+                 console, clearTimeout, setTimeout, Date, Error, navigator: {}, window: {},
+            +    crypto:require('node:crypto').webcrypto,TextEncoder,locallyClosedIncomingRef:{current:null},
+                 callRef: { current: row }, pcRef: { current: null }, streamRef: { current: null },
+                 generationRef: { current: 1 }, ringTimeoutRef: { current: null }, answerPendingRef: { current: false }, outgoingPendingRef: { current: false },
+                 submittedAnswerRef:{current:null},iceSendingRef:{current:false},localIceRef:{current:[]},remoteIceCursorRef:{current:0},iceSyncingRef:{current:false},
+            @@ -42,7 +43,7 @@
+                 client: { async rpc() { return { data: { ...row, status: 'active', answer: { sdp: 'this-device' } } }; } },
+               };
+               vm.createContext(c);
+            -  const load = name => { if (name === 'createPeer') vm.runInContext(actualFunction('configureCallAudioSession'), c); vm.runInContext(actualFunction(name), c); return c[name]; };
+            +  const load = name => { if (name === 'finish' || name === 'acceptIncoming') vm.runInContext(actualFunction('sendFinishFor'), c); if (name === 'createPeer') vm.runInContext(actualFunction('configureCallAudioSession'), c); vm.runInContext(actualFunction(name), c); return c[name]; };
+               return { c, pc, row, events, load };
+             }
+             const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+            @@ -62,10 +63,10 @@
+               await h.load('acceptIncoming')();
+               assert.equal(h.events.some(e => Array.isArray(e) && e[0] === 'phase' && e[1] === 'active'), false);
+             });
+            -test('losing answer RPC uses decline, never failed/hangup against another device', async () => {
+            +test('losing answer RPC is technical failure, not explicit decline', async () => {
+               const h = harness(); h.c.client.rpc = async () => ({ error: { message: 'Call unavailable or already answered' } });
+               await h.load('acceptIncoming')();
+            -  assert.ok(h.events.some(e => Array.isArray(e) && e[0] === 'finish' && e[1] === 'decline'));
+            +  assert.ok(h.events.some(e => Array.isArray(e) && e[0] === 'finish' && e[1] === 'failed'));
+             });
+             test('two taps while permission/RPC pending create a single accept', async () => {
+               const h = harness(), gate = deferred(); let requests = 0;
+            @@ -87,7 +88,9 @@
+               h.c.generationRef.current++; h.c.callRef.current = { id: 'new-call' };
+               gate.resolve({ data: { ...h.row, status: 'active' } }); await pending;
+               assert.equal(h.c.callRef.current.id, 'new-call');
+            +  assert.equal(sent.at(-1)[0], 'connect_finish_owned_audio_call');
+               assert.equal(sent.at(-1)[1].p_call_id, 'call-a'); assert.equal(sent.at(-1)[1].p_reason, 'hangup');
+            +  assert.match(sent.at(-1)[1].p_answer_sha256,/^[a-f0-9]{64}$/);
+             });
+             test('late microphone grant stops only the granted old stream', async () => {
+               const h = harness(), gate = deferred(); let stopped = 0;
+            @@ -151,7 +154,24 @@
+               h.c.client.from=()=>{let cursor=0;const q={select(){return q},eq(){return q},neq(){return q},gt(_key,n){cursor=n;return q},order(){return q},async limit(n){return{data:Array.from({length:Math.max(0,Math.min(n,501-cursor))},(_,i)=>({id:cursor+i+1}))}}};return q;};
+               await h.load('pullIce')();assert.equal(seen.length,501);assert.equal(new Set(seen).size,501);assert.equal(h.c.remoteIceCursorRef.current,501);
+             });
+            -test('pre-answer callee cancellation cannot send hangup against another winning device',async()=>{
+            +test('pre-answer callee local failure does not notify server and is not immediately re-presented',async()=>{
+               const h=harness(),sent=[];h.c.client.rpc=async(name,args)=>{sent.push(args);return{};};
+            -  await h.load('finish')('hangup');assert.equal(sent[0].p_reason,'decline');
+            +  await h.load('finish')('failed');
+            +  assert.equal(sent.length,0);
+            +  assert.equal(h.c.locallyClosedIncomingRef.current.id,'call-a');
+            +  h.load('presentIncoming')({...h.row,created_at:new Date().toISOString()});
+            +  assert.equal(h.c.callRef.current,null);
+             });
+            +test('explicit decline still writes; guarded live response never emits end push', async()=>{
+            +  const h=harness(),sent=[];
+            +  h.c.client.rpc=async(name,args)=>{sent.push([name,args]);return{data:{status:'ringing'}};};
+            +  await h.load('finish')('decline');
+            +  assert.equal(sent[0][0],'connect_finish_audio_call');
+            +  assert.equal(sent[0][1].p_reason,'decline');
+            +  h.c.callRef.current=h.row;
+            +  h.c.submittedAnswerRef.current={sdp:'this-device'};
+            +  await h.load('finish')('failed');
+            +  assert.equal(sent[1][0],'connect_finish_owned_audio_call');
+            +  assert.match(sent[1][1].p_answer_sha256,/^[0-9a-f]{64}$/);
+            +  assert.equal(h.events.some(e=>Array.isArray(e)&&e[0]==='notify-end'),false);
+            +});
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "61a2136ef9ebaa7ec04142d1a71e8a742b2524ad"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/connect-pwa-account-devices-main.yml"
+          patch="$RUNNER_TEMP/connect-account-devices.patch"
+          printf '%s' "$CONNECT_PATCH" > "$patch"
+          echo "8089e1862b24ec4f235ebfca7f6aa6fa36fb3bdf14a8c2dca4094718180d6c80  $patch" | sha256sum --check
+          git apply --check --index "$patch"
+          git apply --index "$patch"
+          git diff --cached --check
+          cat >"$RUNNER_TEMP/touched" <<'FILES'
+          app/api/account/devices/route.ts
+          app/api/auth/verify/route.ts
+          app/api/push/diagnostics/route.ts
+          app/api/push/register/route.ts
+          app/page.tsx
+          components/ConnectAudioCalls.tsx
+          components/DeviceSettings.tsx
+          lib/pwa-supabase-client-info.ts
+          lib/server/connect-device-info.ts
+          lib/settings-menu-groups.ts
+          package.json
+          sql/connect_account_devices.sql
+          sql/connect_call_multi_device_safety.sql
+          tests/account-devices.test.cjs
+          tests/call-device-ownership.test.cjs
+          tests/call-inbox-poll.test.cjs
+          tests/connect-call-multi-device-safety.test.cjs
+          tests/fixtures/connect-call-rpcs-baseline.sql
+          tests/pwa-seamless-session.test.cjs
+          FILES
+          diff -u "$RUNNER_TEMP/touched" <(git diff --cached --name-only)
+      - name: Verify the full application
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx --no-install playwright-core install --with-deps chromium
+          export CHROMIUM_PATH="$(node -p "require('playwright-core').chromium.executablePath()")"
+          test -x "$CHROMIUM_PATH"
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Commit only reviewed changes and remove installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          diff -u "$RUNNER_TEMP/touched" <(git diff --cached --name-only)
+          git rm -- .github/workflows/connect-pwa-account-devices-main.yml
+          git diff --cached --check
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "feat(pwa): account devices and multi-session coordination"
+          git push origin HEAD:refs/heads/main
