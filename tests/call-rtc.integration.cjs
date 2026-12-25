@@ -16,7 +16,7 @@ const ice=[];
 function later(fn){queueMicrotask(()=>void fn());}
 function endpoint(userId,frequency){
  const facts={frames:0,nonzero:0,connected:0},context={console:{info(){},warn(){}},Date,Error,Promise,Set,Map,AbortController,
-  setTimeout,clearTimeout,traceCall(){},userId,phase:'idle',shownName:'Test',
+  crypto:require('node:crypto').webcrypto,TextEncoder,setTimeout,clearTimeout,traceCall(){},userId,phase:'idle',shownName:'Test',
   RING_TIMEOUT_MS:50000,uuidPattern:/^[a-f0-9-]{36}$/i,isLive:s=>s==='ringing'||s==='active',friendlyError:e=>e.message,
   window:{},navigator:{userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)',audioSession:{type:'auto'},mediaDevices:{async getUserMedia(){
    if(denyMicrophone===userId){denyMicrophone=false;throw Error('test permission denied');}
@@ -34,7 +34,7 @@ function endpoint(userId,frequency){
   remoteAudioRef:{current:{srcObject:null,pause(){},play:()=>Promise.resolve()}},
   setPhase(value){context.phase=value;},setShown(){},setShownName(){},setShownPeerId(){},setShownAvatarUrl(){},setSpeakerOn(){},setAudioRouteOpen(){},setAudioRouteBusy(){},setAudioRouteName(){},setAudioRouteDevices(){},setElapsed(){},setMuted(){},setToast(){},setError(){},
  };
- for(const name of ['call','pc','stream','iceChannel','ringTimeout','transportTimeout','submittedAnswer'])context[name+'Ref']={current:null};
+ for(const name of ['call','pc','stream','iceChannel','ringTimeout','transportTimeout','submittedAnswer','locallyClosedIncoming'])context[name+'Ref']={current:null};
  for(const name of ['localIce','remoteIce'])context[name+'Ref']={current:[]};
  for(const name of ['answerPending','outgoingPending','entered','iceSyncing','iceSending'])context[name+'Ref']={current:false};
  context.knownIceRef={current:new Set()};context.generationRef={current:0};context.remoteIceCursorRef={current:0};
@@ -53,6 +53,9 @@ function endpoint(userId,frequency){
    if(name==='connect_answer_audio_call'){
     if(!row||row.status!=='ringing')return{error:{message:'Call unavailable or already answered'}};
     row={...row,status:'active',answer:copy(args.p_answer),answered_at:new Date().toISOString()};
+   }else if(name==='connect_finish_owned_audio_call'){
+    if(row.callee_id===userId&&(row.status==='ringing'||args.p_answer_sha256!==require('node:crypto').createHash('sha256').update(row.answer?.sdp||'').digest('hex')))return {data:copy(row)};
+    row={...row,status:args.p_reason==='failed'?'failed':'ended',ended_at:new Date().toISOString()};
    }else if(name==='connect_finish_audio_call'){
     if(['decline','busy'].includes(args.p_reason)&&row.status==='active')return{data:copy(row)};
     row={...row,status:args.p_reason==='decline'?'declined':'ended',ended_at:new Date().toISOString()};
@@ -69,7 +72,7 @@ for(const setter of cleanupSetters){
   assert.equal(typeof context[setter],'function','RTC test harness missing cleanup setter: '+setter);
 }
 vm.createContext(context);
- for(const name of ['configureCallAudioSession','sendIce','flushLocalIce','flushRemoteIce','receiveIce','pullIce','watchIce','cleanup','finish','connectionDeadline','createPeer','onUpdatedCall','presentIncoming','startOutgoing','acceptIncoming']){
+ for(const name of ['configureCallAudioSession','sendIce','flushLocalIce','flushRemoteIce','receiveIce','pullIce','watchIce','cleanup','sendFinishFor','finish','connectionDeadline','createPeer','onUpdatedCall','presentIncoming','startOutgoing','acceptIncoming']){
   assert.ok(functions.has(name),name);vm.runInContext(ts.transpileModule(functions.get(name),{compilerOptions:{target:99}}).outputText,context);
  }
  context.facts=facts;all.push(context);return context;
@@ -92,7 +95,9 @@ async function main(){
  assert.equal(row.status,'active');assert.equal(left.phase,'active');assert.equal(right.phase,'active');assert.equal(shadow.phase,'idle');
  for(const sink of sinks)sink.stop();sinks.clear();
  await right.finish('hangup');await until(()=>left.phase==='idle'&&right.phase==='idle','both ends release');assert.equal(left.navigator.audioSession.type,'auto');assert.equal(right.navigator.audioSession.type,'auto');
- denyMicrophone=ids[1];await begin();await until(()=>left.phase==='idle'&&right.phase==='idle','permission failure release');
+ denyMicrophone=ids[1];await begin();await until(()=>right.phase==='idle','local permission failure release');
+ assert.equal(row.status,'ringing');assert.equal(left.phase,'ringing');
+ await left.finish('hangup');await until(()=>left.phase==='idle'&&right.phase==='idle','caller cancels remaining ringing');
  const oldFrames=[left.facts.nonzero,right.facts.nonzero];await begin();
  await until(()=>left.facts.nonzero>oldFrames[0]+10&&right.facts.nonzero>oldFrames[1]+10,'next call without restart');
  for(const sink of sinks)sink.stop();sinks.clear();await left.finish('hangup');await until(()=>right.phase==='idle','caller hangup');

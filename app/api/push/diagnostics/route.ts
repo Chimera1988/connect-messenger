@@ -1,6 +1,7 @@
 import {NextRequest,NextResponse} from 'next/server';
 import {createClient} from '@supabase/supabase-js';
 import webpush from 'web-push';
+import {sessionIdFromAuthenticatedToken} from '../../../../lib/server/connect-device-info';
 
 export const runtime='nodejs';
 const noStore={'Cache-Control':'no-store'};
@@ -18,17 +19,19 @@ export async function POST(req:NextRequest){
   const auth=createClient(url,pub,{auth:{persistSession:false,autoRefreshToken:false}});
   const {data:{user},error:authError}=await auth.auth.getUser(token);
   if(authError||!user)return response({error:'Недействительная сессия'},401);
+  const sessionId=sessionIdFromAuthenticatedToken(token,user.id);
+  if(!sessionId)return response({error:'Недействительная сессия'},401);
   const body=await req.json().catch(()=>null) as Payload|null;
   const action=body?.action,endpoint=body?.endpoint;
   if(!['status','test'].includes(String(action))||typeof endpoint!=='string'||endpoint.length<32||endpoint.length>4096||!endpoint.startsWith('https://'))
     return response({error:'Неверный запрос'},400);
   const db=createClient(url,secret,{auth:{persistSession:false,autoRefreshToken:false}});
   const [{data:device,error:deviceError},{data:preferences,error:prefError}]=await Promise.all([
-    db.from('push_devices').select('id,subscription').eq('user_id',user.id).eq('platform','web').eq('endpoint',endpoint).maybeSingle(),
+    db.from('push_devices').select('id,subscription,session_id').eq('user_id',user.id).eq('platform','web').eq('endpoint',endpoint).maybeSingle(),
     db.from('notification_preferences').select('enabled').eq('user_id',user.id).maybeSingle(),
   ]);
   if(deviceError||prefError)return response({error:'Не удалось проверить регистрацию'},503);
-  const registered=Boolean(device?.subscription),enabled=preferences?.enabled!==false;
+  const registered=Boolean(device?.subscription&&device.session_id===sessionId),enabled=preferences?.enabled!==false;
   if(action==='status')return response({registered,enabled});
   if(!registered)return response({error:'Устройство не зарегистрировано. Подключи уведомления.'},409);
   if(!enabled)return response({error:'Уведомления отключены. Подключи их снова.'},409);

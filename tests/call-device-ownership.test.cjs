@@ -24,6 +24,7 @@ function harness() {
   };
   const c = {
     console, clearTimeout, setTimeout, Date, Error, navigator: {}, window: {},
+    crypto:require('node:crypto').webcrypto,TextEncoder,locallyClosedIncomingRef:{current:null},
     callRef: { current: row }, pcRef: { current: null }, streamRef: { current: null },
     generationRef: { current: 1 }, ringTimeoutRef: { current: null }, answerPendingRef: { current: false }, outgoingPendingRef: { current: false },
     submittedAnswerRef:{current:null},iceSendingRef:{current:false},localIceRef:{current:[]},remoteIceCursorRef:{current:0},iceSyncingRef:{current:false},
@@ -42,7 +43,7 @@ function harness() {
     client: { async rpc() { return { data: { ...row, status: 'active', answer: { sdp: 'this-device' } } }; } },
   };
   vm.createContext(c);
-  const load = name => { if (name === 'createPeer') vm.runInContext(actualFunction('configureCallAudioSession'), c); vm.runInContext(actualFunction(name), c); return c[name]; };
+  const load = name => { if (name === 'finish' || name === 'acceptIncoming') vm.runInContext(actualFunction('sendFinishFor'), c); if (name === 'createPeer') vm.runInContext(actualFunction('configureCallAudioSession'), c); vm.runInContext(actualFunction(name), c); return c[name]; };
   return { c, pc, row, events, load };
 }
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
@@ -62,10 +63,10 @@ test('own accepted SDP preserves this device and does not claim transport is act
   await h.load('acceptIncoming')();
   assert.equal(h.events.some(e => Array.isArray(e) && e[0] === 'phase' && e[1] === 'active'), false);
 });
-test('losing answer RPC uses decline, never failed/hangup against another device', async () => {
+test('losing answer RPC is technical failure, not explicit decline', async () => {
   const h = harness(); h.c.client.rpc = async () => ({ error: { message: 'Call unavailable or already answered' } });
   await h.load('acceptIncoming')();
-  assert.ok(h.events.some(e => Array.isArray(e) && e[0] === 'finish' && e[1] === 'decline'));
+  assert.ok(h.events.some(e => Array.isArray(e) && e[0] === 'finish' && e[1] === 'failed'));
 });
 test('two taps while permission/RPC pending create a single accept', async () => {
   const h = harness(), gate = deferred(); let requests = 0;
@@ -87,7 +88,9 @@ test('accept success arriving after cancel cleans only the orphan call ID', asyn
   h.c.generationRef.current++; h.c.callRef.current = { id: 'new-call' };
   gate.resolve({ data: { ...h.row, status: 'active' } }); await pending;
   assert.equal(h.c.callRef.current.id, 'new-call');
+  assert.equal(sent.at(-1)[0], 'connect_finish_owned_audio_call');
   assert.equal(sent.at(-1)[1].p_call_id, 'call-a'); assert.equal(sent.at(-1)[1].p_reason, 'hangup');
+  assert.match(sent.at(-1)[1].p_answer_sha256,/^[a-f0-9]{64}$/);
 });
 test('late microphone grant stops only the granted old stream', async () => {
   const h = harness(), gate = deferred(); let stopped = 0;
@@ -151,7 +154,24 @@ test('ICE polling advances past 250 candidates and keeps one cursor per call',as
   h.c.client.from=()=>{let cursor=0;const q={select(){return q},eq(){return q},neq(){return q},gt(_key,n){cursor=n;return q},order(){return q},async limit(n){return{data:Array.from({length:Math.max(0,Math.min(n,501-cursor))},(_,i)=>({id:cursor+i+1}))}}};return q;};
   await h.load('pullIce')();assert.equal(seen.length,501);assert.equal(new Set(seen).size,501);assert.equal(h.c.remoteIceCursorRef.current,501);
 });
-test('pre-answer callee cancellation cannot send hangup against another winning device',async()=>{
+test('pre-answer callee local failure does not notify server and is not immediately re-presented',async()=>{
   const h=harness(),sent=[];h.c.client.rpc=async(name,args)=>{sent.push(args);return{};};
-  await h.load('finish')('hangup');assert.equal(sent[0].p_reason,'decline');
+  await h.load('finish')('failed');
+  assert.equal(sent.length,0);
+  assert.equal(h.c.locallyClosedIncomingRef.current.id,'call-a');
+  h.load('presentIncoming')({...h.row,created_at:new Date().toISOString()});
+  assert.equal(h.c.callRef.current,null);
+});
+test('explicit decline still writes; guarded live response never emits end push', async()=>{
+  const h=harness(),sent=[];
+  h.c.client.rpc=async(name,args)=>{sent.push([name,args]);return{data:{status:'ringing'}};};
+  await h.load('finish')('decline');
+  assert.equal(sent[0][0],'connect_finish_audio_call');
+  assert.equal(sent[0][1].p_reason,'decline');
+  h.c.callRef.current=h.row;
+  h.c.submittedAnswerRef.current={sdp:'this-device'};
+  await h.load('finish')('failed');
+  assert.equal(sent[1][0],'connect_finish_owned_audio_call');
+  assert.match(sent[1][1].p_answer_sha256,/^[0-9a-f]{64}$/);
+  assert.equal(h.events.some(e=>Array.isArray(e)&&e[0]==='notify-end'),false);
 });

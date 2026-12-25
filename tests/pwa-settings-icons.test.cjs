@@ -54,16 +54,16 @@ test('only the PWA settings menu uses bare icons and its rows still respond to t
   } finally {await browser.close();}
 });
 
-test('PWA settings rows have nine distinct outline icons, including a smile for stickers', () => {
+test('PWA settings rows have ten distinct outline icons, including a smile for stickers', () => {
   const page = read('app/page.tsx');
   const menu = page.slice(page.indexOf('className="settings-group settings-menu"'),page.indexOf('className="logout-button"'));
   const defaults = [...menu.matchAll(/id:'(\w+)'(?: as SettingsPage)?,icon:'(\w+)'/g)];
   const overrideSource = page.match(/const PWA_SETTINGS_ICON_OVERRIDES[^=]*=\s*\{([\s\S]*?)\};/)?.[1]??'';
   const overrides = Object.fromEntries([...overrideSource.matchAll(/(\w+):\s*'(\w+)'/g)].map(([,id,icon])=>[id,icon]));
   const icons = Object.fromEntries(defaults.map(([,id,icon])=>[id,overrides[id]??icon]));
-  assert.equal(Object.keys(icons).length,9);
-  assert.equal(icons.stickers,'smile');
-  assert.equal(new Set(Object.values(icons)).size,9);
+  assert.equal(Object.keys(icons).length,10);
+  assert.equal(icons.stickers,'smile');assert.equal(icons.devices,'devices');
+  assert.equal(new Set(Object.values(icons)).size,10);
   assert.ok(menu.includes('PWA_SETTINGS_ICON_OVERRIDES[item.id]'),'settings render the PWA icon choices');
   const ts = require('typescript');
   const React = require('react');
@@ -72,6 +72,6 @@ test('PWA settings rows have nine distinct outline icons, including a smile for 
   const js = ts.transpileModule(iconSource,{compilerOptions:{jsx:ts.JsxEmit.React}}).outputText;
   const Icon = Function('React',js+'\nreturn Icon;')(React);
   const vectors = Object.values(icons).map(name=>renderToStaticMarkup(React.createElement(Icon,{name})));
-  assert.equal(new Set(vectors).size,9);
+  assert.equal(new Set(vectors).size,10);
   assert.ok(vectors.every(svg=>svg.includes('stroke-linecap="round"') && /<(path|circle|rect|ellipse)\b/.test(svg)));
 });

@@ -39,14 +39,14 @@ async function setup({pending}={}) {
   const realtime={isConnected:()=>socket,heartbeatCallback:oldHeartbeat,onHeartbeat(cb){this.heartbeatCallback=cb;}};
   const client={realtime,channel:()=>channel,async removeChannel(c){assert.equal(c,channel);removed++;},from(table){
     assert.equal(table,'connect_calls');const query={filters:{}};
-    const builder={select(){return this;},eq(col,val){query.filters[col]=val;return this;},gte(){return this;},order(){return this;},limit(){return this;},abortSignal(){return this;},async maybeSingle(){
+    const builder={select(){return this;},eq(col,val){query.filters[col]=val;return this;},neq(col,val){query.excluded=val;return this;},gte(){return this;},order(){return this;},limit(){return this;},abortSignal(){return this;},async maybeSingle(){
       if(query.filters.status==='ringing'||query.filters.id)rest.push({at,...query.filters});
       if(query.filters.status==='ringing'&&beforeFetch){const p=beforeFetch;beforeFetch=null;await p;}
-      return {data:query.filters.status==='ringing'?row:query.filters.id?row:null,error:null};
+      return {data:query.filters.status==='ringing'&&row?.id===query.excluded?null:query.filters.status==='ringing'?row:query.filters.id?row:null,error:null};
     }};
     return builder;
   }};
-  const c={client,userId:'test-recipient',callRef:{current:null},pcRef:{current:null},missedCheckedRef:{current:false},syncingRef:{current:false},outgoingPendingRef:{current:false},document:doc,navigator:nav,window:listen('window'),Date:Clock,AbortController,DOMException,performance:{now:()=>at},setInterval:(f,d)=>timer(f,d,true),clearInterval:i=>timers.delete(i),setTimeout:(f,d)=>timer(f,d,false),clearTimeout:i=>timers.delete(i),queueMicrotask,flushLocalIce:async()=>{},pullIce:async()=>{},setToast(){},cleanup(){},presentIncoming(v){updates.push(v.id);c.callRef.current=v;},onUpdatedCall:async()=>{}};
+  const c={client,userId:'test-recipient',callRef:{current:null},pcRef:{current:null},missedCheckedRef:{current:false},syncingRef:{current:false},outgoingPendingRef:{current:false},locallyClosedIncomingRef:{current:null},document:doc,navigator:nav,window:listen('window'),Date:Clock,AbortController,DOMException,performance:{now:()=>at},setInterval:(f,d)=>timer(f,d,true),clearInterval:i=>timers.delete(i),setTimeout:(f,d)=>timer(f,d,false),clearTimeout:i=>timers.delete(i),queueMicrotask,flushLocalIce:async()=>{},pullIce:async()=>{},setToast(){},cleanup(){},presentIncoming(v){updates.push(v.id);c.callRef.current=v;},onUpdatedCall:async()=>{}};
   async function advance(t){
     for(;;){
       const next=[...timers.values()].filter(x=>x.at<=t).sort((a,b)=>a.at-b.at||a.key-b.key)[0];
@@ -130,3 +130,5 @@ test('in-flight standby read and repeated push hints yield one trailing read, ne
   assert.equal(h.rest.length,2);
   h.dispose();
 });
+
+test('a locally failed ringing id is excluded from recovery, another call still presents',async()=>{const h=await setup();h.c.locallyClosedIncomingRef.current={id:ring.id,until:Date.parse('2026-12-20T17:01:00Z')};h.setRow(ring);await h.emit('sw','message',{data:{type:'CONNECT_INCOMING_CALL'}});assert.deepEqual(h.updates,[]);h.setRow({...ring,id:'next-call'});await h.emit('sw','message',{data:{type:'CONNECT_INCOMING_CALL'}});assert.deepEqual(h.updates,['next-call']);h.dispose();});

@@ -250,6 +250,7 @@ export default function ConnectAudioCalls({ client, userId, conversationId, peer
   // localDescription grows as ICE is gathered. Compare the immutable SDP that
   // won the server's answer transaction, never the mutable browser snapshot.
   const submittedAnswerRef = useRef<RTCSessionDescriptionInit | null>(null);
+  const locallyClosedIncomingRef = useRef<{id:string;until:number}|null>(null);
   const outgoingPendingRef = useRef(false);
   const enteredRef = useRef(false);
   const syncingRef = useRef(false);
@@ -451,19 +452,41 @@ export default function ConnectAudioCalls({ client, userId, conversationId, peer
     }
   }
 
+  async function sendFinishFor(
+    current: CallRow,
+    reason: 'hangup' | 'decline' | 'missed' | 'failed' | 'busy',
+    submittedSdp?: string,
+  ) {
+    if (!client) return;
+    const guarded = current.callee_id === userId && (reason === 'failed' || reason === 'hangup');
+    if (guarded && !submittedSdp) return; // Local cleanup only: no ownership evidence.
+    try {
+      let witness: string | null = null;
+      if (guarded) {
+        const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(submittedSdp!));
+        witness = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+      }
+      const { data, error: rpcError } = guarded
+        ? await client.rpc('connect_finish_owned_audio_call', {
+          p_call_id: current.id, p_reason: reason, p_answer_sha256: witness,
+        })
+        : await client.rpc('connect_finish_audio_call', { p_call_id: current.id, p_reason: reason });
+      if (rpcError) console.warn('Connect call state:', rpcError.message);
+      else if (data && ['ended','declined','missed','busy','failed'].includes((data as CallRow).status))
+        void notifyCallEnded(current.id);
+    } catch (error) {
+      console.warn('Connect call finish did not complete:', friendlyError(error));
+    }
+  }
+
   async function finish(reason: 'hangup' | 'decline' | 'missed' | 'failed' | 'busy' = 'hangup') {
     const current = callRef.current;
-    const acceptedHere=current?.status==='active'&&!!submittedAnswerRef.current?.sdp&&current.answer?.sdp===submittedAnswerRef.current.sdp;
-    const wireReason=current?.callee_id===userId&&!acceptedHere?'decline':reason;
+    const submittedSdp = submittedAnswerRef.current?.sdp;
+    if (current && current.callee_id === userId && (reason === 'failed' || reason === 'hangup'))
+      locallyClosedIncomingRef.current = { id: current.id, until: Date.now() + 60000 };
     traceCall(current?.id,'finish','ended',reason);
     cleanup();
-    if (current && client) {
-      const { error: rpcError } = await client.rpc('connect_finish_audio_call', {
-        p_call_id: current.id, p_reason: wireReason,
-      });
-      if (rpcError) console.warn('Connect call state:', rpcError.message);
-      else void notifyCallEnded(current.id);
-    }
+    if (current) await sendFinishFor(current, reason, submittedSdp);
   }
 
   function connectionDeadline(pc:RTCPeerConnection,generation:number,ms=25000){
@@ -579,6 +602,7 @@ export default function ConnectAudioCalls({ client, userId, conversationId, peer
   function presentIncoming(row: CallRow) {
     if (!userId || row.callee_id !== userId || callRef.current || outgoingPendingRef.current) return;
     if (row.status !== 'ringing' || Date.now() - Date.parse(row.created_at) > 59000) return;
+    if (locallyClosedIncomingRef.current?.id === row.id && locallyClosedIncomingRef.current.until > Date.now()) return;
     callRef.current = row; setShown(row); setShownName('Собеседник'); setShownPeerId(row.caller_id); setPhase('incoming'); setError('');
     if (client) {
       void client.from('profiles').select('display_name').eq('id', row.caller_id).maybeSingle()
@@ -636,6 +660,8 @@ export default function ConnectAudioCalls({ client, userId, conversationId, peer
             .eq('callee_id', userId).eq('status', 'ringing')
             .gte('created_at', new Date(Date.now() - 59000).toISOString())
             .order('created_at', { ascending: false }).limit(1);
+          const local=locallyClosedIncomingRef.current;
+          if(local && local.until>Date.now())ringing.neq('id',local.id);
           const {data,error}=await (browser?chatDeadline(signal=>ringing.abortSignal(signal).maybeSingle(),8000,lifetime.signal):ringing.maybeSingle());
           if (active && data) presentIncoming(data as CallRow);
           if (active && (!browser||!error) && !data && !callRef.current && !missedCheckedRef.current) {
@@ -833,9 +859,8 @@ export default function ConnectAudioCalls({ client, userId, conversationId, peer
       });
       if (rpcError || !data) throw new Error(rpcError?.message || 'Звонок уже завершён');
       if (generation !== generationRef.current) {
-        // The accepted RPC may complete after a local cancel. Finish that ID,
-        // without touching a new call's microphone, state or timers.
-        await client.rpc('connect_finish_audio_call', { p_call_id: row.id, p_reason: 'hangup' });
+        // Close only our accepted answer, without touching a new local call.
+        await sendFinishFor(row, 'hangup', submitted.sdp);
         return;
       }
       callRef.current = data as CallRow; setShown(data as CallRow);
@@ -843,11 +868,9 @@ export default function ConnectAudioCalls({ client, userId, conversationId, peer
     } catch (e) {
       if (generation !== generationRef.current) return;
       setToast(`Не удалось принять звонок: ${friendlyError(e)}`);
-      const acceptedHere = callRef.current?.status === 'active' &&
-        !!submittedAnswerRef.current?.sdp && callRef.current.answer?.sdp === submittedAnswerRef.current.sdp;
-      // A losing device must not hang up a call already accepted elsewhere.
-      // The matching server guard ignores a late decline of an active call.
-      void finish(acceptedHere ? 'failed' : 'decline');
+      // A technical failure is not an explicit user decline. The guarded RPC
+      // can act only on the accepted answer belonging to this device.
+      void finish('failed');
     } finally {
       if (generation === generationRef.current) answerPendingRef.current = false;
     }

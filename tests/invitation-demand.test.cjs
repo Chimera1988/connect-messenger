@@ -31,13 +31,14 @@ test('a requested invitations panel loads its list once, only while signed in',a
  h.authCallback('SIGNED_OUT',null);h.listeners.get('connect:open-hidden-invitations')();await tick();assert.equal(h.fetches.length,1);
 });
 test('verified auth response contains role only after all existing server checks',async()=>{
- const raw=read('app/api/auth/verify/route.ts').replace(/^import .*\n/,'');
- const ts=require('typescript');const compiled=ts.transpileModule(raw,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
+ const raw=read('app/api/auth/verify/route.ts');
+ const helper={};const helperJs=ts.transpileModule(read('lib/server/connect-device-info.ts'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;new Function('exports',helperJs)(helper);
+ const compiled=ts.transpileModule(raw,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
  const id='00000000-0000-4000-8000-000000000001';
  for(const c of [{admin:true},{admin:false},{admin:true,blocked:true,status:403},{admin:true,valid:false,status:401},{admin:true,invalid:true,status:401}]){
   const exports={};let checks=0;
   const db={auth:{getUser:async()=>({data:{user:c.invalid?null:{id}},error:null})},from:()=>({select:()=>({eq:()=>({maybeSingle:async()=>({data:{is_blocked:!!c.blocked},error:null})})})}),rpc:async()=>{checks++;return {data:c.valid!==false,error:null}}};
-  new Function('exports','adminClient','process',compiled)(exports,()=>db,{env:{CONNECT_ADMIN_USER_ID:c.admin?id:'other'}});
+  new Function('exports','require','process',compiled)(exports,name=>name.endsWith('/admin')?{adminClient:()=>db}:helper,{env:{CONNECT_ADMIN_USER_ID:c.admin?id:'other'}});
   const token='x.'+Buffer.from(JSON.stringify({sub:id,session_id:id})).toString('base64url')+'.y';
   const response=await exports.GET(new Request('https://example.test/api/auth/verify',{headers:{authorization:'Bearer '+token}}));const body=await response.json();
   assert.equal(response.status,c.status||200);if(c.status)assert.equal('admin' in body,false);else{assert.equal(body.admin,c.admin);assert.equal(checks,1)}
