@@ -734,7 +734,7 @@
   max-height:72px!important;
   padding:7px 9px!important;
   gap:8px!important;
-  border-radius:18px!important;
+  border-radius:var(--connect-pwa-frame-radius,18px)!important;
   overflow:visible!important;
 }
 .connect-app .bubble.voice-note-bubble .voice-play,
