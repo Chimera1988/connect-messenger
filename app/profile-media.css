@@ -868,5 +868,19 @@
   }
 }
 
+/* PWA voice notes: align waveform to play button center, keep footer clear of it.
+   The 32px waveform row precedes a 2px gap and a 19px footer: shift by (2+19)/2. */
+.connect-app[data-connect-pwa-list-parity="true"] .bubble.voice-note-bubble .connect-voice-v4-top:not(.has-file){
+  position:relative;
+  top:10.5px;
+}
+.connect-app[data-connect-pwa-list-parity="true"] .bubble.voice-note-bubble .connect-voice-v4-top:not(.has-file) + .connect-voice-v4-bottom{
+  position:relative;
+  top:4px;
+}
+.connect-app[data-connect-pwa-list-parity="true"] .bubble.voice-note-bubble .connect-voice-v4-top:not(.has-file) + .connect-voice-v4-bottom .voice-message-meta{
+  margin-right:7px!important;
+}
+
 /* Lightweight profile video posters; never eagerly decode the full video in the list. */
 .connect-app .connect-profile-video-thumb img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none;}

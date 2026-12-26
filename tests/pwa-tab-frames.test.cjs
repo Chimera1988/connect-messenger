@@ -111,15 +111,16 @@ test('PWA voice player uses the shared card radius without changing controls', a
   try {
     for (const [width,theme] of [[320,'dark'],[390,'light']]) {
       const page = await browser.newPage({viewport:{width,height:820},hasTouch:true,isMobile:true});
-      const player = (file=false) => `<div class="voice-player"><button class="voice-play" aria-label="Воспроизвести">▶</button>
+      const player = (file=false,mine=false) => `<div class="voice-player"><button class="voice-play" aria-label="Воспроизвести">▶</button>
         <div class="voice-content connect-voice-v4-content"><div class="connect-voice-v4-top${file?' has-file':''}">${file?'<div class="voice-file-name">audio.m4a</div>':''}
         <div class="voice-wave" role="slider" aria-label="Перемотка">${'<span class="voice-bar" style="height:16px"></span>'.repeat(42)}</div></div>
-        <div class="voice-bottom connect-voice-v4-bottom"><span>0:05</span><span class="voice-message-meta">16:00</span></div></div></div>`;
+        <div class="voice-bottom connect-voice-v4-bottom"><span>0:05</span><span class="voice-message-meta">16:00${mine?'<span class="delivery-checks"><svg width="16" height="13" viewBox="0 0 16 13"><path d="M1 7l4 4 9-9" fill="none" stroke="currentColor"/></svg></span>':''}</span></div></div></div>`;
       await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style>
         <main class="connect-app ${theme}" data-connect-pwa-list-parity="true" style="--accent:#198f78">
           <div class="chat-view"><div class="message-scroll"><div class="message-stream">
             <div class="message-row incoming"><div class="bubble received voice-note-bubble"><div class="bubble-body"><div class="connect-audio-download">${player()}</div></div></div></div>
             <div class="message-row outgoing"><div class="bubble sent voice-note-bubble"><div class="bubble-body">${player(true)}</div></div></div>
+            <div class="message-row outgoing"><div class="bubble sent voice-note-bubble"><div class="bubble-body"><div class="connect-audio-download">${player(false,true)}</div></div></div></div>
           </div></div></div>
           <div class="profile-content"><section class="profile-hero">Профиль</section></div>
         </main>`);
@@ -132,19 +133,41 @@ test('PWA voice player uses the shared card radius without changing controls', a
         const p=el.getBoundingClientRect(), b=el.querySelector('.voice-play').getBoundingClientRect(), w=el.querySelector('.voice-wave').getBoundingClientRect();
         return [p.width,p.height,b.width,b.height,w.width,w.height];
       }));
+      const geometry=()=>players.evaluateAll(els=>els.map(el=>{
+        const rect=selector=>el.querySelector(selector).getBoundingClientRect();
+        const p=el.getBoundingClientRect(), b=rect('.voice-play'), w=rect('.voice-wave');
+        const duration=rect('.connect-voice-v4-bottom > span:first-child'), time=rect('.voice-message-meta');
+        return {delta:w.y+w.height/2-b.y-b.height/2,
+          timeInset:p.right-time.right, footerGap:Math.min(duration.top,time.top)-w.bottom,
+          footerBottom:p.bottom-Math.max(duration.bottom,time.bottom)};
+      }));
+      const pwaGeometry=await geometry();
+      for(const i of [0,2]){
+        assert.ok(Math.abs(pwaGeometry[i].delta)<=1,'voice waveform must be centered on play button');
+        assert.ok(pwaGeometry[i].timeInset>=15,'sent time needs generous right inset');
+        assert.ok(pwaGeometry[i].footerGap>=1,'voice waveform and footer text must not overlap');
+        assert.ok(pwaGeometry[i].footerBottom>=4,'footer stays inside rounded player');
+      }
+      const wave=page.getByRole('slider',{name:'Перемотка'}).first();
+      await wave.evaluate(el=>el.addEventListener('pointerdown',()=>el.dataset.clicked='yes'));
+      await wave.tap({timeout:2000});
+      assert.equal(await wave.getAttribute('data-clicked'),'yes');
       const newShape=await shape();
       const pwaDimensions=await dimensions();
       const radius=await page.locator('.profile-hero').evaluate(el=>parseFloat(getComputedStyle(el).borderTopLeftRadius));
       assert.equal(radius,32);
-      assert.deepEqual(newShape,[[radius,radius,radius,radius],[radius,radius,radius,radius]],'voice surface must match PWA frame radius');
+      assert.deepEqual(newShape,Array.from({length:3},()=>[radius,radius,radius,radius]),'voice surface must match PWA frame radius');
       const button=page.getByRole('button',{name:'Воспроизвести'}).first();
       await button.evaluate(el=>el.addEventListener('click',()=>el.dataset.clicked='yes'));
       await button.tap({timeout:2000});
       assert.equal(await button.getAttribute('data-clicked'),'yes');
       assert.ok(pwaDimensions.every(([w,h,bw,bh,ww,wh])=>w>0&&w<=width&&h===72&&bw>=40&&bh>=40&&ww>0&&wh>0));
       await page.locator('.connect-app').evaluate(el=>el.removeAttribute('data-connect-pwa-list-parity'));
-      assert.deepEqual(await shape(),[[18,18,18,18],[18,18,18,18]],'non-PWA roundness is unchanged');
+      assert.deepEqual(await shape(),Array.from({length:3},()=>[18,18,18,18]),'non-PWA roundness is unchanged');
       assert.deepEqual(await dimensions(),pwaDimensions,'rounding must not alter player or controls dimensions');
+      const legacyGeometry=await geometry();
+      assert.ok(legacyGeometry[0].delta<-5,'non-PWA waveform remains unchanged');
+      assert.deepEqual(legacyGeometry[1],pwaGeometry[1],'named audio keeps its original layout');
       await page.close();
     }
   } finally {await browser.close();}
