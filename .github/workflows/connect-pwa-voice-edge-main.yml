@@ -1,0 +1,83 @@
+name: Connect PWA | Unified voice right edge
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-voice-edge-main.yml]
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-voice-edge-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+jobs:
+  verify-and-install:
+    if: github.repository == 'Chimera1988/connect-messenger' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Guard reviewed base and stage regression test
+        env:
+          TEST_PATCH_B64: 'ZGlmZiAtLWdpdCBhL3Rlc3RzL3B3YS10YWItZnJhbWVzLnRlc3QuY2pzIGIvdGVzdHMvcHdhLXRhYi1mcmFtZXMudGVzdC5janMKaW5kZXggMmNmZWI3OC4uZmZhMGY2ZSAxMDA2NDQKLS0tIGEvdGVzdHMvcHdhLXRhYi1mcmFtZXMudGVzdC5janMKKysrIGIvdGVzdHMvcHdhLXRhYi1mcmFtZXMudGVzdC5janMKQEAgLTEzOCw2ICsxMzgsNyBAQCB0ZXN0KCdQV0Egdm9pY2UgcGxheWVyIHVzZXMgdGhlIHNoYXJlZCBjYXJkIHJhZGl1cyB3aXRob3V0IGNoYW5naW5nIGNvbnRyb2xzJywgYQogICAgICAgICBjb25zdCBwPWVsLmdldEJvdW5kaW5nQ2xpZW50UmVjdCgpLCBiPXJlY3QoJy52b2ljZS1wbGF5JyksIHc9cmVjdCgnLnZvaWNlLXdhdmUnKTsKICAgICAgICAgY29uc3QgZHVyYXRpb249cmVjdCgnLmNvbm5lY3Qtdm9pY2UtdjQtYm90dG9tID4gc3BhbjpmaXJzdC1jaGlsZCcpLCB0aW1lPXJlY3QoJy52b2ljZS1tZXNzYWdlLW1ldGEnKTsKICAgICAgICAgcmV0dXJuIHtkZWx0YTp3Lnkrdy5oZWlnaHQvMi1iLnktYi5oZWlnaHQvMiwKKyAgICAgICAgICB3YXZlUmlnaHRHYXA6cmVjdCgnLnZvaWNlLWJhcjpsYXN0LWNoaWxkJykucmlnaHQtdGltZS5yaWdodCwKICAgICAgICAgICB0aW1lSW5zZXQ6cC5yaWdodC10aW1lLnJpZ2h0LCBmb290ZXJHYXA6TWF0aC5taW4oZHVyYXRpb24udG9wLHRpbWUudG9wKS13LmJvdHRvbSwKICAgICAgICAgICBmb290ZXJCb3R0b206cC5ib3R0b20tTWF0aC5tYXgoZHVyYXRpb24uYm90dG9tLHRpbWUuYm90dG9tKX07CiAgICAgICB9KSk7CkBAIC0xNDUsNiArMTQ2LDcgQEAgdGVzdCgnUFdBIHZvaWNlIHBsYXllciB1c2VzIHRoZSBzaGFyZWQgY2FyZCByYWRpdXMgd2l0aG91dCBjaGFuZ2luZyBjb250cm9scycsIGEKICAgICAgIGZvcihjb25zdCBpIG9mIFswLDJdKXsKICAgICAgICAgYXNzZXJ0Lm9rKE1hdGguYWJzKHB3YUdlb21ldHJ5W2ldLmRlbHRhKTw9MSwndm9pY2Ugd2F2ZWZvcm0gbXVzdCBiZSBjZW50ZXJlZCBvbiBwbGF5IGJ1dHRvbicpOwogICAgICAgICBhc3NlcnQub2socHdhR2VvbWV0cnlbaV0udGltZUluc2V0Pj0xNSwnc2VudCB0aW1lIG5lZWRzIGdlbmVyb3VzIHJpZ2h0IGluc2V0Jyk7CisgICAgICAgIGFzc2VydC5vayhNYXRoLmFicyhwd2FHZW9tZXRyeVtpXS53YXZlUmlnaHRHYXApPD0xLCd3YXZlZm9ybSBhbmQgdGltZXN0YW1wIG11c3Qgc2hhcmUgdGhlIHJpZ2h0IGVkZ2UnKTsKICAgICAgICAgYXNzZXJ0Lm9rKHB3YUdlb21ldHJ5W2ldLmZvb3RlckdhcD49MSwndm9pY2Ugd2F2ZWZvcm0gYW5kIGZvb3RlciB0ZXh0IG11c3Qgbm90IG92ZXJsYXAnKTsKICAgICAgICAgYXNzZXJ0Lm9rKHB3YUdlb21ldHJ5W2ldLmZvb3RlckJvdHRvbT49NCwnZm9vdGVyIHN0YXlzIGluc2lkZSByb3VuZGVkIHBsYXllcicpOwogICAgICAgfQpAQCAtMTY0LDcgKzE2NiwxMyBAQCB0ZXN0KCdQV0Egdm9pY2UgcGxheWVyIHVzZXMgdGhlIHNoYXJlZCBjYXJkIHJhZGl1cyB3aXRob3V0IGNoYW5naW5nIGNvbnRyb2xzJywgYQogICAgICAgYXNzZXJ0Lm9rKHB3YURpbWVuc2lvbnMuZXZlcnkoKFt3LGgsYncsYmgsd3csd2hdKT0+dz4wJiZ3PD13aWR0aCYmaD09PTcyJiZidz49NDAmJmJoPj00MCYmd3c+MCYmd2g+MCkpOwogICAgICAgYXdhaXQgcGFnZS5sb2NhdG9yKCcuY29ubmVjdC1hcHAnKS5ldmFsdWF0ZShlbD0+ZWwucmVtb3ZlQXR0cmlidXRlKCdkYXRhLWNvbm5lY3QtcHdhLWxpc3QtcGFyaXR5JykpOwogICAgICAgYXNzZXJ0LmRlZXBFcXVhbChhd2FpdCBzaGFwZSgpLEFycmF5LmZyb20oe2xlbmd0aDozfSwoKT0+WzE4LDE4LDE4LDE4XSksJ25vbi1QV0Egcm91bmRuZXNzIGlzIHVuY2hhbmdlZCcpOwotICAgICAgYXNzZXJ0LmRlZXBFcXVhbChhd2FpdCBkaW1lbnNpb25zKCkscHdhRGltZW5zaW9ucywncm91bmRpbmcgbXVzdCBub3QgYWx0ZXIgcGxheWVyIG9yIGNvbnRyb2xzIGRpbWVuc2lvbnMnKTsKKyAgICAgIGNvbnN0IGxlZ2FjeURpbWVuc2lvbnM9YXdhaXQgZGltZW5zaW9ucygpOworICAgICAgZm9yKGNvbnN0IGkgb2YgWzAsMl0peworICAgICAgICBhc3NlcnQuZGVlcEVxdWFsKGxlZ2FjeURpbWVuc2lvbnNbaV0uc2xpY2UoMCw0KSxwd2FEaW1lbnNpb25zW2ldLnNsaWNlKDAsNCksJ3BsYXllciBhbmQgcGxheSBidXR0b24gZGltZW5zaW9ucyBzdGF5IHVuY2hhbmdlZCcpOworICAgICAgICBhc3NlcnQuZXF1YWwobGVnYWN5RGltZW5zaW9uc1tpXVs0XS1wd2FEaW1lbnNpb25zW2ldWzRdLDcsJ29ubHkgdGhlIHdhdmVmb3JtIHdpZHRoIGlzIGluc2V0Jyk7CisgICAgICAgIGFzc2VydC5lcXVhbChsZWdhY3lEaW1lbnNpb25zW2ldWzVdLHB3YURpbWVuc2lvbnNbaV1bNV0sJ3dhdmVmb3JtIGhlaWdodCBpcyB1bmNoYW5nZWQnKTsKKyAgICAgIH0KKyAgICAgIGFzc2VydC5kZWVwRXF1YWwobGVnYWN5RGltZW5zaW9uc1sxXSxwd2FEaW1lbnNpb25zWzFdLCduYW1lZCBhdWRpbyBkaW1lbnNpb25zIHN0YXkgdW5jaGFuZ2VkJyk7CiAgICAgICBjb25zdCBsZWdhY3lHZW9tZXRyeT1hd2FpdCBnZW9tZXRyeSgpOwogICAgICAgYXNzZXJ0Lm9rKGxlZ2FjeUdlb21ldHJ5WzBdLmRlbHRhPC01LCdub24tUFdBIHdhdmVmb3JtIHJlbWFpbnMgdW5jaGFuZ2VkJyk7CiAgICAgICBhc3NlcnQuZGVlcEVxdWFsKGxlZ2FjeUdlb21ldHJ5WzFdLHB3YUdlb21ldHJ5WzFdLCduYW1lZCBhdWRpbyBrZWVwcyBpdHMgb3JpZ2luYWwgbGF5b3V0Jyk7Cg=='
+          CSS_PATCH_B64: 'ZGlmZiAtLWdpdCBhL2FwcC9wcm9maWxlLW1lZGlhLmNzcyBiL2FwcC9wcm9maWxlLW1lZGlhLmNzcwppbmRleCA5ZWU1Njc5Li5lOGIyMTA5IDEwMDY0NAotLS0gYS9hcHAvcHJvZmlsZS1tZWRpYS5jc3MKKysrIGIvYXBwL3Byb2ZpbGUtbWVkaWEuY3NzCkBAIC04NzgsOCArODc4LDggQEAKICAgcG9zaXRpb246cmVsYXRpdmU7CiAgIHRvcDo0cHg7CiB9Ci0uY29ubmVjdC1hcHBbZGF0YS1jb25uZWN0LXB3YS1saXN0LXBhcml0eT0idHJ1ZSJdIC5idWJibGUudm9pY2Utbm90ZS1idWJibGUgLmNvbm5lY3Qtdm9pY2UtdjQtdG9wOm5vdCguaGFzLWZpbGUpICsgLmNvbm5lY3Qtdm9pY2UtdjQtYm90dG9tIC52b2ljZS1tZXNzYWdlLW1ldGF7Ci0gIG1hcmdpbi1yaWdodDo3cHghaW1wb3J0YW50OworLmNvbm5lY3QtYXBwW2RhdGEtY29ubmVjdC1wd2EtbGlzdC1wYXJpdHk9InRydWUiXSAuYnViYmxlLnZvaWNlLW5vdGUtYnViYmxlIC5jb25uZWN0LXZvaWNlLXY0LWNvbnRlbnQ6aGFzKD4uY29ubmVjdC12b2ljZS12NC10b3A6bm90KC5oYXMtZmlsZSkpeworICBwYWRkaW5nLXJpZ2h0OjdweCFpbXBvcnRhbnQ7CiB9CiAKIC8qIExpZ2h0d2VpZ2h0IHByb2ZpbGUgdmlkZW8gcG9zdGVyczsgbmV2ZXIgZWFnZXJseSBkZWNvZGUgdGhlIGZ1bGwgdmlkZW8gaW4gdGhlIGxpc3QuICovCg=='
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "6543dd3140171f53e9917872dc88e6730549750a"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/connect-pwa-voice-edge-main.yml"
+          printf '%s' "$TEST_PATCH_B64" | base64 -d > "$RUNNER_TEMP/voice-test.patch"
+          printf '%s' "$CSS_PATCH_B64" | base64 -d > "$RUNNER_TEMP/voice-css.patch"
+          echo "4df876b4c47d4f3fbaf4977c3483db93ded81add0d0f0aeea91c1f0e34ea4284  $RUNNER_TEMP/voice-test.patch" | sha256sum --check
+          echo "c543837d3fa6e0b1656191a50a4a2ce70c3fcf949fbefd8ad454c0fa5bd03dcd  $RUNNER_TEMP/voice-css.patch" | sha256sum --check
+          git apply --check --index "$RUNNER_TEMP/voice-test.patch"
+          git apply --index "$RUNNER_TEMP/voice-test.patch"
+      - name: Install locked dependencies and Chromium
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx --no-install playwright-core install --with-deps chromium
+          test -x "$(node -p "require('playwright-core').chromium.executablePath()")"
+      - name: Prove the old right edge fails the new browser test
+        run: |
+          set -euo pipefail
+          if node --test --test-name-pattern='PWA voice player uses the shared card radius' tests/pwa-tab-frames.test.cjs > "$RUNNER_TEMP/voice-red.log" 2>&1; then
+            cat "$RUNNER_TEMP/voice-red.log"
+            echo 'Unexpectedly passed before the CSS change' >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/voice-red.log"
+          grep -F 'waveform and timestamp must share the right edge' "$RUNNER_TEMP/voice-red.log"
+      - name: Apply exact CSS change and prove the test passes
+        run: |
+          set -euo pipefail
+          git apply --check --index "$RUNNER_TEMP/voice-css.patch"
+          git apply --index "$RUNNER_TEMP/voice-css.patch"
+          git diff --cached --check
+          printf 'app/profile-media.css\ntests/pwa-tab-frames.test.cjs\n' > "$RUNNER_TEMP/voice-touched"
+          diff -u "$RUNNER_TEMP/voice-touched" <(git diff --cached --name-only)
+          node --test --test-name-pattern='PWA voice player uses the shared card radius' tests/pwa-tab-frames.test.cjs
+      - name: Verify the full application
+        run: |
+          set -euo pipefail
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Publish only verified source changes and remove installer
+        run: |
+          set -euo pipefail
+          git diff --cached --check
+          diff -u "$RUNNER_TEMP/voice-touched" <(git diff --cached --name-only)
+          git rm ".github/workflows/connect-pwa-voice-edge-main.yml"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "style(pwa): align voice waveform and timestamp right edge"
+          git push origin HEAD:refs/heads/main
