@@ -138,6 +138,7 @@ test('PWA voice player uses the shared card radius without changing controls', a
         const p=el.getBoundingClientRect(), b=rect('.voice-play'), w=rect('.voice-wave');
         const duration=rect('.connect-voice-v4-bottom > span:first-child'), time=rect('.voice-message-meta');
         return {delta:w.y+w.height/2-b.y-b.height/2,
+          waveRightGap:rect('.voice-bar:last-child').right-time.right,
           timeInset:p.right-time.right, footerGap:Math.min(duration.top,time.top)-w.bottom,
           footerBottom:p.bottom-Math.max(duration.bottom,time.bottom)};
       }));
@@ -145,6 +146,7 @@ test('PWA voice player uses the shared card radius without changing controls', a
       for(const i of [0,2]){
         assert.ok(Math.abs(pwaGeometry[i].delta)<=1,'voice waveform must be centered on play button');
         assert.ok(pwaGeometry[i].timeInset>=15,'sent time needs generous right inset');
+        assert.ok(Math.abs(pwaGeometry[i].waveRightGap)<=1,'waveform and timestamp must share the right edge');
         assert.ok(pwaGeometry[i].footerGap>=1,'voice waveform and footer text must not overlap');
         assert.ok(pwaGeometry[i].footerBottom>=4,'footer stays inside rounded player');
       }
@@ -164,7 +166,13 @@ test('PWA voice player uses the shared card radius without changing controls', a
       assert.ok(pwaDimensions.every(([w,h,bw,bh,ww,wh])=>w>0&&w<=width&&h===72&&bw>=40&&bh>=40&&ww>0&&wh>0));
       await page.locator('.connect-app').evaluate(el=>el.removeAttribute('data-connect-pwa-list-parity'));
       assert.deepEqual(await shape(),Array.from({length:3},()=>[18,18,18,18]),'non-PWA roundness is unchanged');
-      assert.deepEqual(await dimensions(),pwaDimensions,'rounding must not alter player or controls dimensions');
+      const legacyDimensions=await dimensions();
+      for(const i of [0,2]){
+        assert.deepEqual(legacyDimensions[i].slice(0,4),pwaDimensions[i].slice(0,4),'player and play button dimensions stay unchanged');
+        assert.equal(legacyDimensions[i][4]-pwaDimensions[i][4],7,'only the waveform width is inset');
+        assert.equal(legacyDimensions[i][5],pwaDimensions[i][5],'waveform height is unchanged');
+      }
+      assert.deepEqual(legacyDimensions[1],pwaDimensions[1],'named audio dimensions stay unchanged');
       const legacyGeometry=await geometry();
       assert.ok(legacyGeometry[0].delta<-5,'non-PWA waveform remains unchanged');
       assert.deepEqual(legacyGeometry[1],pwaGeometry[1],'named audio keeps its original layout');

@@ -878,8 +878,8 @@
   position:relative;
   top:4px;
 }
-.connect-app[data-connect-pwa-list-parity="true"] .bubble.voice-note-bubble .connect-voice-v4-top:not(.has-file) + .connect-voice-v4-bottom .voice-message-meta{
-  margin-right:7px!important;
+.connect-app[data-connect-pwa-list-parity="true"] .bubble.voice-note-bubble .connect-voice-v4-content:has(>.connect-voice-v4-top:not(.has-file)){
+  padding-right:7px!important;
 }
 
 /* Lightweight profile video posters; never eagerly decode the full video in the list. */
