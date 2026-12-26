@@ -1,0 +1,83 @@
+name: Connect PWA | Aligned voice waveform
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/connect-pwa-voice-align-main.yml]
+permissions:
+  contents: write
+concurrency:
+  group: connect-pwa-voice-align-main
+  cancel-in-progress: false
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+jobs:
+  verify-and-install:
+    if: github.repository == 'Chimera1988/connect-messenger' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: test -s package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Guard reviewed base and stage regression test
+        env:
+          TEST_PATCH_B64: 'ZGlmZiAtLWdpdCBhL3Rlc3RzL3B3YS10YWItZnJhbWVzLnRlc3QuY2pzIGIvdGVzdHMvcHdhLXRhYi1mcmFtZXMudGVzdC5janMKaW5kZXggZjE2ZmUxOC4uMmNmZWI3OCAxMDA2NDQKLS0tIGEvdGVzdHMvcHdhLXRhYi1mcmFtZXMudGVzdC5janMKKysrIGIvdGVzdHMvcHdhLXRhYi1mcmFtZXMudGVzdC5janMKQEAgLTExMSwxNSArMTExLDE2IEBAIHRlc3QoJ1BXQSB2b2ljZSBwbGF5ZXIgdXNlcyB0aGUgc2hhcmVkIGNhcmQgcmFkaXVzIHdpdGhvdXQgY2hhbmdpbmcgY29udHJvbHMnLCBhCiAgIHRyeSB7CiAgICAgZm9yIChjb25zdCBbd2lkdGgsdGhlbWVdIG9mIFtbMzIwLCdkYXJrJ10sWzM5MCwnbGlnaHQnXV0pIHsKICAgICAgIGNvbnN0IHBhZ2UgPSBhd2FpdCBicm93c2VyLm5ld1BhZ2Uoe3ZpZXdwb3J0Ont3aWR0aCxoZWlnaHQ6ODIwfSxoYXNUb3VjaDp0cnVlLGlzTW9iaWxlOnRydWV9KTsKLSAgICAgIGNvbnN0IHBsYXllciA9IChmaWxlPWZhbHNlKSA9PiBgPGRpdiBjbGFzcz0idm9pY2UtcGxheWVyIj48YnV0dG9uIGNsYXNzPSJ2b2ljZS1wbGF5IiBhcmlhLWxhYmVsPSLQktC+0YHQv9GA0L7QuNC30LLQtdGB0YLQuCI+4pa2PC9idXR0b24+CisgICAgICBjb25zdCBwbGF5ZXIgPSAoZmlsZT1mYWxzZSxtaW5lPWZhbHNlKSA9PiBgPGRpdiBjbGFzcz0idm9pY2UtcGxheWVyIj48YnV0dG9uIGNsYXNzPSJ2b2ljZS1wbGF5IiBhcmlhLWxhYmVsPSLQktC+0YHQv9GA0L7QuNC30LLQtdGB0YLQuCI+4pa2PC9idXR0b24+CiAgICAgICAgIDxkaXYgY2xhc3M9InZvaWNlLWNvbnRlbnQgY29ubmVjdC12b2ljZS12NC1jb250ZW50Ij48ZGl2IGNsYXNzPSJjb25uZWN0LXZvaWNlLXY0LXRvcCR7ZmlsZT8nIGhhcy1maWxlJzonJ30iPiR7ZmlsZT8nPGRpdiBjbGFzcz0idm9pY2UtZmlsZS1uYW1lIj5hdWRpby5tNGE8L2Rpdj4nOicnfQogICAgICAgICA8ZGl2IGNsYXNzPSJ2b2ljZS13YXZlIiByb2xlPSJzbGlkZXIiIGFyaWEtbGFiZWw9ItCf0LXRgNC10LzQvtGC0LrQsCI+JHsnPHNwYW4gY2xhc3M9InZvaWNlLWJhciIgc3R5bGU9ImhlaWdodDoxNnB4Ij48L3NwYW4+Jy5yZXBlYXQoNDIpfTwvZGl2PjwvZGl2PgotICAgICAgICA8ZGl2IGNsYXNzPSJ2b2ljZS1ib3R0b20gY29ubmVjdC12b2ljZS12NC1ib3R0b20iPjxzcGFuPjA6MDU8L3NwYW4+PHNwYW4gY2xhc3M9InZvaWNlLW1lc3NhZ2UtbWV0YSI+MTY6MDA8L3NwYW4+PC9kaXY+PC9kaXY+PC9kaXY+YDsKKyAgICAgICAgPGRpdiBjbGFzcz0idm9pY2UtYm90dG9tIGNvbm5lY3Qtdm9pY2UtdjQtYm90dG9tIj48c3Bhbj4wOjA1PC9zcGFuPjxzcGFuIGNsYXNzPSJ2b2ljZS1tZXNzYWdlLW1ldGEiPjE2OjAwJHttaW5lPyc8c3BhbiBjbGFzcz0iZGVsaXZlcnktY2hlY2tzIj48c3ZnIHdpZHRoPSIxNiIgaGVpZ2h0PSIxMyIgdmlld0JveD0iMCAwIDE2IDEzIj48cGF0aCBkPSJNMSA3bDQgNCA5LTkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iY3VycmVudENvbG9yIi8+PC9zdmc+PC9zcGFuPic6Jyd9PC9zcGFuPjwvZGl2PjwvZGl2PjwvZGl2PmA7CiAgICAgICBhd2FpdCBwYWdlLnNldENvbnRlbnQoYDxtZXRhIG5hbWU9InZpZXdwb3J0IiBjb250ZW50PSJ3aWR0aD1kZXZpY2Utd2lkdGgsIGluaXRpYWwtc2NhbGU9MSI+PHN0eWxlPiR7Y3NzfTwvc3R5bGU+CiAgICAgICAgIDxtYWluIGNsYXNzPSJjb25uZWN0LWFwcCAke3RoZW1lfSIgZGF0YS1jb25uZWN0LXB3YS1saXN0LXBhcml0eT0idHJ1ZSIgc3R5bGU9Ii0tYWNjZW50OiMxOThmNzgiPgogICAgICAgICAgIDxkaXYgY2xhc3M9ImNoYXQtdmlldyI+PGRpdiBjbGFzcz0ibWVzc2FnZS1zY3JvbGwiPjxkaXYgY2xhc3M9Im1lc3NhZ2Utc3RyZWFtIj4KICAgICAgICAgICAgIDxkaXYgY2xhc3M9Im1lc3NhZ2Utcm93IGluY29taW5nIj48ZGl2IGNsYXNzPSJidWJibGUgcmVjZWl2ZWQgdm9pY2Utbm90ZS1idWJibGUiPjxkaXYgY2xhc3M9ImJ1YmJsZS1ib2R5Ij48ZGl2IGNsYXNzPSJjb25uZWN0LWF1ZGlvLWRvd25sb2FkIj4ke3BsYXllcigpfTwvZGl2PjwvZGl2PjwvZGl2PjwvZGl2PgogICAgICAgICAgICAgPGRpdiBjbGFzcz0ibWVzc2FnZS1yb3cgb3V0Z29pbmciPjxkaXYgY2xhc3M9ImJ1YmJsZSBzZW50IHZvaWNlLW5vdGUtYnViYmxlIj48ZGl2IGNsYXNzPSJidWJibGUtYm9keSI+JHtwbGF5ZXIodHJ1ZSl9PC9kaXY+PC9kaXY+PC9kaXY+CisgICAgICAgICAgICA8ZGl2IGNsYXNzPSJtZXNzYWdlLXJvdyBvdXRnb2luZyI+PGRpdiBjbGFzcz0iYnViYmxlIHNlbnQgdm9pY2Utbm90ZS1idWJibGUiPjxkaXYgY2xhc3M9ImJ1YmJsZS1ib2R5Ij48ZGl2IGNsYXNzPSJjb25uZWN0LWF1ZGlvLWRvd25sb2FkIj4ke3BsYXllcihmYWxzZSx0cnVlKX08L2Rpdj48L2Rpdj48L2Rpdj48L2Rpdj4KICAgICAgICAgICA8L2Rpdj48L2Rpdj48L2Rpdj4KICAgICAgICAgICA8ZGl2IGNsYXNzPSJwcm9maWxlLWNvbnRlbnQiPjxzZWN0aW9uIGNsYXNzPSJwcm9maWxlLWhlcm8iPtCf0YDQvtGE0LjQu9GMPC9zZWN0aW9uPjwvZGl2PgogICAgICAgICA8L21haW4+YCk7CkBAIC0xMzIsMTkgKzEzMyw0MSBAQCB0ZXN0KCdQV0Egdm9pY2UgcGxheWVyIHVzZXMgdGhlIHNoYXJlZCBjYXJkIHJhZGl1cyB3aXRob3V0IGNoYW5naW5nIGNvbnRyb2xzJywgYQogICAgICAgICBjb25zdCBwPWVsLmdldEJvdW5kaW5nQ2xpZW50UmVjdCgpLCBiPWVsLnF1ZXJ5U2VsZWN0b3IoJy52b2ljZS1wbGF5JykuZ2V0Qm91bmRpbmdDbGllbnRSZWN0KCksIHc9ZWwucXVlcnlTZWxlY3RvcignLnZvaWNlLXdhdmUnKS5nZXRCb3VuZGluZ0NsaWVudFJlY3QoKTsKICAgICAgICAgcmV0dXJuIFtwLndpZHRoLHAuaGVpZ2h0LGIud2lkdGgsYi5oZWlnaHQsdy53aWR0aCx3LmhlaWdodF07CiAgICAgICB9KSk7CisgICAgICBjb25zdCBnZW9tZXRyeT0oKT0+cGxheWVycy5ldmFsdWF0ZUFsbChlbHM9PmVscy5tYXAoZWw9PnsKKyAgICAgICAgY29uc3QgcmVjdD1zZWxlY3Rvcj0+ZWwucXVlcnlTZWxlY3RvcihzZWxlY3RvcikuZ2V0Qm91bmRpbmdDbGllbnRSZWN0KCk7CisgICAgICAgIGNvbnN0IHA9ZWwuZ2V0Qm91bmRpbmdDbGllbnRSZWN0KCksIGI9cmVjdCgnLnZvaWNlLXBsYXknKSwgdz1yZWN0KCcudm9pY2Utd2F2ZScpOworICAgICAgICBjb25zdCBkdXJhdGlvbj1yZWN0KCcuY29ubmVjdC12b2ljZS12NC1ib3R0b20gPiBzcGFuOmZpcnN0LWNoaWxkJyksIHRpbWU9cmVjdCgnLnZvaWNlLW1lc3NhZ2UtbWV0YScpOworICAgICAgICByZXR1cm4ge2RlbHRhOncueSt3LmhlaWdodC8yLWIueS1iLmhlaWdodC8yLAorICAgICAgICAgIHRpbWVJbnNldDpwLnJpZ2h0LXRpbWUucmlnaHQsIGZvb3RlckdhcDpNYXRoLm1pbihkdXJhdGlvbi50b3AsdGltZS50b3ApLXcuYm90dG9tLAorICAgICAgICAgIGZvb3RlckJvdHRvbTpwLmJvdHRvbS1NYXRoLm1heChkdXJhdGlvbi5ib3R0b20sdGltZS5ib3R0b20pfTsKKyAgICAgIH0pKTsKKyAgICAgIGNvbnN0IHB3YUdlb21ldHJ5PWF3YWl0IGdlb21ldHJ5KCk7CisgICAgICBmb3IoY29uc3QgaSBvZiBbMCwyXSl7CisgICAgICAgIGFzc2VydC5vayhNYXRoLmFicyhwd2FHZW9tZXRyeVtpXS5kZWx0YSk8PTEsJ3ZvaWNlIHdhdmVmb3JtIG11c3QgYmUgY2VudGVyZWQgb24gcGxheSBidXR0b24nKTsKKyAgICAgICAgYXNzZXJ0Lm9rKHB3YUdlb21ldHJ5W2ldLnRpbWVJbnNldD49MTUsJ3NlbnQgdGltZSBuZWVkcyBnZW5lcm91cyByaWdodCBpbnNldCcpOworICAgICAgICBhc3NlcnQub2socHdhR2VvbWV0cnlbaV0uZm9vdGVyR2FwPj0xLCd2b2ljZSB3YXZlZm9ybSBhbmQgZm9vdGVyIHRleHQgbXVzdCBub3Qgb3ZlcmxhcCcpOworICAgICAgICBhc3NlcnQub2socHdhR2VvbWV0cnlbaV0uZm9vdGVyQm90dG9tPj00LCdmb290ZXIgc3RheXMgaW5zaWRlIHJvdW5kZWQgcGxheWVyJyk7CisgICAgICB9CisgICAgICBjb25zdCB3YXZlPXBhZ2UuZ2V0QnlSb2xlKCdzbGlkZXInLHtuYW1lOifQn9C10YDQtdC80L7RgtC60LAnfSkuZmlyc3QoKTsKKyAgICAgIGF3YWl0IHdhdmUuZXZhbHVhdGUoZWw9PmVsLmFkZEV2ZW50TGlzdGVuZXIoJ3BvaW50ZXJkb3duJywoKT0+ZWwuZGF0YXNldC5jbGlja2VkPSd5ZXMnKSk7CisgICAgICBhd2FpdCB3YXZlLnRhcCh7dGltZW91dDoyMDAwfSk7CisgICAgICBhc3NlcnQuZXF1YWwoYXdhaXQgd2F2ZS5nZXRBdHRyaWJ1dGUoJ2RhdGEtY2xpY2tlZCcpLCd5ZXMnKTsKICAgICAgIGNvbnN0IG5ld1NoYXBlPWF3YWl0IHNoYXBlKCk7CiAgICAgICBjb25zdCBwd2FEaW1lbnNpb25zPWF3YWl0IGRpbWVuc2lvbnMoKTsKICAgICAgIGNvbnN0IHJhZGl1cz1hd2FpdCBwYWdlLmxvY2F0b3IoJy5wcm9maWxlLWhlcm8nKS5ldmFsdWF0ZShlbD0+cGFyc2VGbG9hdChnZXRDb21wdXRlZFN0eWxlKGVsKS5ib3JkZXJUb3BMZWZ0UmFkaXVzKSk7CiAgICAgICBhc3NlcnQuZXF1YWwocmFkaXVzLDMyKTsKLSAgICAgIGFzc2VydC5kZWVwRXF1YWwobmV3U2hhcGUsW1tyYWRpdXMscmFkaXVzLHJhZGl1cyxyYWRpdXNdLFtyYWRpdXMscmFkaXVzLHJhZGl1cyxyYWRpdXNdXSwndm9pY2Ugc3VyZmFjZSBtdXN0IG1hdGNoIFBXQSBmcmFtZSByYWRpdXMnKTsKKyAgICAgIGFzc2VydC5kZWVwRXF1YWwobmV3U2hhcGUsQXJyYXkuZnJvbSh7bGVuZ3RoOjN9LCgpPT5bcmFkaXVzLHJhZGl1cyxyYWRpdXMscmFkaXVzXSksJ3ZvaWNlIHN1cmZhY2UgbXVzdCBtYXRjaCBQV0EgZnJhbWUgcmFkaXVzJyk7CiAgICAgICBjb25zdCBidXR0b249cGFnZS5nZXRCeVJvbGUoJ2J1dHRvbicse25hbWU6J9CS0L7RgdC/0YDQvtC40LfQstC10YHRgtC4J30pLmZpcnN0KCk7CiAgICAgICBhd2FpdCBidXR0b24uZXZhbHVhdGUoZWw9PmVsLmFkZEV2ZW50TGlzdGVuZXIoJ2NsaWNrJywoKT0+ZWwuZGF0YXNldC5jbGlja2VkPSd5ZXMnKSk7CiAgICAgICBhd2FpdCBidXR0b24udGFwKHt0aW1lb3V0OjIwMDB9KTsKICAgICAgIGFzc2VydC5lcXVhbChhd2FpdCBidXR0b24uZ2V0QXR0cmlidXRlKCdkYXRhLWNsaWNrZWQnKSwneWVzJyk7CiAgICAgICBhc3NlcnQub2socHdhRGltZW5zaW9ucy5ldmVyeSgoW3csaCxidyxiaCx3dyx3aF0pPT53PjAmJnc8PXdpZHRoJiZoPT09NzImJmJ3Pj00MCYmYmg+PTQwJiZ3dz4wJiZ3aD4wKSk7CiAgICAgICBhd2FpdCBwYWdlLmxvY2F0b3IoJy5jb25uZWN0LWFwcCcpLmV2YWx1YXRlKGVsPT5lbC5yZW1vdmVBdHRyaWJ1dGUoJ2RhdGEtY29ubmVjdC1wd2EtbGlzdC1wYXJpdHknKSk7Ci0gICAgICBhc3NlcnQuZGVlcEVxdWFsKGF3YWl0IHNoYXBlKCksW1sxOCwxOCwxOCwxOF0sWzE4LDE4LDE4LDE4XV0sJ25vbi1QV0Egcm91bmRuZXNzIGlzIHVuY2hhbmdlZCcpOworICAgICAgYXNzZXJ0LmRlZXBFcXVhbChhd2FpdCBzaGFwZSgpLEFycmF5LmZyb20oe2xlbmd0aDozfSwoKT0+WzE4LDE4LDE4LDE4XSksJ25vbi1QV0Egcm91bmRuZXNzIGlzIHVuY2hhbmdlZCcpOwogICAgICAgYXNzZXJ0LmRlZXBFcXVhbChhd2FpdCBkaW1lbnNpb25zKCkscHdhRGltZW5zaW9ucywncm91bmRpbmcgbXVzdCBub3QgYWx0ZXIgcGxheWVyIG9yIGNvbnRyb2xzIGRpbWVuc2lvbnMnKTsKKyAgICAgIGNvbnN0IGxlZ2FjeUdlb21ldHJ5PWF3YWl0IGdlb21ldHJ5KCk7CisgICAgICBhc3NlcnQub2sobGVnYWN5R2VvbWV0cnlbMF0uZGVsdGE8LTUsJ25vbi1QV0Egd2F2ZWZvcm0gcmVtYWlucyB1bmNoYW5nZWQnKTsKKyAgICAgIGFzc2VydC5kZWVwRXF1YWwobGVnYWN5R2VvbWV0cnlbMV0scHdhR2VvbWV0cnlbMV0sJ25hbWVkIGF1ZGlvIGtlZXBzIGl0cyBvcmlnaW5hbCBsYXlvdXQnKTsKICAgICAgIGF3YWl0IHBhZ2UuY2xvc2UoKTsKICAgICB9CiAgIH0gZmluYWxseSB7YXdhaXQgYnJvd3Nlci5jbG9zZSgpO30K'
+          CSS_PATCH_B64: 'ZGlmZiAtLWdpdCBhL2FwcC9wcm9maWxlLW1lZGlhLmNzcyBiL2FwcC9wcm9maWxlLW1lZGlhLmNzcwppbmRleCA4YzUzNmJjLi45ZWU1Njc5IDEwMDY0NAotLS0gYS9hcHAvcHJvZmlsZS1tZWRpYS5jc3MKKysrIGIvYXBwL3Byb2ZpbGUtbWVkaWEuY3NzCkBAIC04NjgsNSArODY4LDE5IEBACiAgIH0KIH0KIAorLyogUFdBIHZvaWNlIG5vdGVzOiBhbGlnbiB3YXZlZm9ybSB0byBwbGF5IGJ1dHRvbiBjZW50ZXIsIGtlZXAgZm9vdGVyIGNsZWFyIG9mIGl0LgorICAgVGhlIDMycHggd2F2ZWZvcm0gcm93IHByZWNlZGVzIGEgMnB4IGdhcCBhbmQgYSAxOXB4IGZvb3Rlcjogc2hpZnQgYnkgKDIrMTkpLzIuICovCisuY29ubmVjdC1hcHBbZGF0YS1jb25uZWN0LXB3YS1saXN0LXBhcml0eT0idHJ1ZSJdIC5idWJibGUudm9pY2Utbm90ZS1idWJibGUgLmNvbm5lY3Qtdm9pY2UtdjQtdG9wOm5vdCguaGFzLWZpbGUpeworICBwb3NpdGlvbjpyZWxhdGl2ZTsKKyAgdG9wOjEwLjVweDsKK30KKy5jb25uZWN0LWFwcFtkYXRhLWNvbm5lY3QtcHdhLWxpc3QtcGFyaXR5PSJ0cnVlIl0gLmJ1YmJsZS52b2ljZS1ub3RlLWJ1YmJsZSAuY29ubmVjdC12b2ljZS12NC10b3A6bm90KC5oYXMtZmlsZSkgKyAuY29ubmVjdC12b2ljZS12NC1ib3R0b217CisgIHBvc2l0aW9uOnJlbGF0aXZlOworICB0b3A6NHB4OworfQorLmNvbm5lY3QtYXBwW2RhdGEtY29ubmVjdC1wd2EtbGlzdC1wYXJpdHk9InRydWUiXSAuYnViYmxlLnZvaWNlLW5vdGUtYnViYmxlIC5jb25uZWN0LXZvaWNlLXY0LXRvcDpub3QoLmhhcy1maWxlKSArIC5jb25uZWN0LXZvaWNlLXY0LWJvdHRvbSAudm9pY2UtbWVzc2FnZS1tZXRheworICBtYXJnaW4tcmlnaHQ6N3B4IWltcG9ydGFudDsKK30KKwogLyogTGlnaHR3ZWlnaHQgcHJvZmlsZSB2aWRlbyBwb3N0ZXJzOyBuZXZlciBlYWdlcmx5IGRlY29kZSB0aGUgZnVsbCB2aWRlbyBpbiB0aGUgbGlzdC4gKi8KIC5jb25uZWN0LWFwcCAuY29ubmVjdC1wcm9maWxlLXZpZGVvLXRodW1iIGltZ3tkaXNwbGF5OmJsb2NrO3dpZHRoOjEwMCU7aGVpZ2h0OjEwMCU7b2JqZWN0LWZpdDpjb3Zlcjtwb2ludGVyLWV2ZW50czpub25lO30K'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "1a6dec5d2586eeb56ea7ff79edf1edab2e5a8aeb"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/connect-pwa-voice-align-main.yml"
+          printf '%s' "$TEST_PATCH_B64" | base64 -d > "$RUNNER_TEMP/voice-test.patch"
+          printf '%s' "$CSS_PATCH_B64" | base64 -d > "$RUNNER_TEMP/voice-css.patch"
+          echo "c1800ae873cbef69d66477ff12e8ebb6ccb013b258727ef99f17234f371f6d83  $RUNNER_TEMP/voice-test.patch" | sha256sum --check
+          echo "f6b3e3c14c4e2bbcdbafea5e0722996fb6397e62a8535c5a7d0c63c597e61474  $RUNNER_TEMP/voice-css.patch" | sha256sum --check
+          git apply --check --index "$RUNNER_TEMP/voice-test.patch"
+          git apply --index "$RUNNER_TEMP/voice-test.patch"
+      - name: Install locked dependencies and Chromium
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx --no-install playwright-core install --with-deps chromium
+          test -x "$(node -p "require('playwright-core').chromium.executablePath()")"
+      - name: Prove the old waveform alignment fails the new browser test
+        run: |
+          set -euo pipefail
+          if node --test --test-name-pattern='PWA voice player uses the shared card radius' tests/pwa-tab-frames.test.cjs > "$RUNNER_TEMP/voice-red.log" 2>&1; then
+            cat "$RUNNER_TEMP/voice-red.log"
+            echo 'Unexpectedly passed before the CSS change' >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/voice-red.log"
+          grep -F 'voice waveform must be centered on play button' "$RUNNER_TEMP/voice-red.log"
+      - name: Apply exact CSS change and prove the test passes
+        run: |
+          set -euo pipefail
+          git apply --check --index "$RUNNER_TEMP/voice-css.patch"
+          git apply --index "$RUNNER_TEMP/voice-css.patch"
+          git diff --cached --check
+          printf 'app/profile-media.css\ntests/pwa-tab-frames.test.cjs\n' > "$RUNNER_TEMP/voice-touched"
+          diff -u "$RUNNER_TEMP/voice-touched" <(git diff --cached --name-only)
+          node --test --test-name-pattern='PWA voice player uses the shared card radius' tests/pwa-tab-frames.test.cjs
+      - name: Verify the full application
+        run: |
+          set -euo pipefail
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Publish only verified source changes and remove installer
+        run: |
+          set -euo pipefail
+          git diff --cached --check
+          diff -u "$RUNNER_TEMP/voice-touched" <(git diff --cached --name-only)
+          git rm ".github/workflows/connect-pwa-voice-align-main.yml"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "style(pwa): center voice waveform and inset timestamp"
+          git push origin HEAD:refs/heads/main
